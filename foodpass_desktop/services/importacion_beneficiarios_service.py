@@ -64,7 +64,9 @@ def _leer_filas_archivo(ruta_archivo: str | Path) -> list[tuple[int, list[Any]]]
     extension = path.suffix.lower()
 
     if extension == ".xlsx":
-        wb = cargar_valores_excel(str(path), data_only=True)
+        # data_only=False: una fórmula se lee como «=…» y se rechaza (RF-ES27),
+        # en lugar de su resultado guardado por Excel, que pasaría como texto.
+        wb = cargar_valores_excel(str(path), data_only=False)
         try:
             ws = wb.active
             if ws is None:

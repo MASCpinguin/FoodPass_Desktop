@@ -186,14 +186,20 @@ def aplicar_importacion(altas, cambios, bajas, conectar=bd.conexion):
         try:
             with conn.cursor() as cur:
                 for c in cambios:
+                    # Por id: el documento puede estar repetido en la base.
+                    donde, clave = (
+                        ("id", c["id"])
+                        if c.get("id")
+                        else ("numero_documento", c["numero_documento"])
+                    )
                     cur.execute(
                         "UPDATE beneficiarios_sena SET nombre_completo=%s, email=%s, activo=%s "
-                        "WHERE numero_documento=%s",
+                        f"WHERE {donde}=%s",
                         (
                             c["nombre_completo"],
                             c["email"],
                             c["estado"] == "activo",
-                            c["numero_documento"],
+                            clave,
                         ),
                     )
                 for a in altas:

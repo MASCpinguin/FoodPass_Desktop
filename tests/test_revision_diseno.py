@@ -302,3 +302,113 @@ def test_no_beneficiario_habla_del_aprendiz_y_de_la_lista(app):
         tarjeta.lbl_detalles.text()
         == "El aprendiz no está en la lista de beneficiarios activos."
     )
+
+
+# --- importación con documento repetido en la base (defecto CP-25/CP-28) -----------
+def _vista_con_cambio(doc, nombre, correo, estado="activo", fila=7):
+    from foodpass_desktop.services.importacion_beneficiarios_service import (
+        VistaPreviaImportacion,
+    )
+
+    vista = VistaPreviaImportacion(archivo="plantilla.xlsx")
+    vista.cambios.append(
+        {
+            "numero_documento": doc,
+            "nombre_completo": nombre,
+            "email": correo,
+            "estado": estado,
+            "_fila": fila,
+        }
+    )
+    return vista
+
+
+ACTUALES_DUPLICADOS = [
+    {
+        "id": 21,
+        "numero_documento": "1144098312",
+        "nombre_completo": "Carlos Eduardo Aprendiz",
+        "email": "carlos.aprendiz@soy.sena.edu.co",
+        "estado": "activo",
+    },
+    {
+        "id": 27,
+        "numero_documento": "1144098312",
+        "nombre_completo": "Jose Alejandro Delgado",
+        "email": "jose.delgado@soy.sena.edu.co",
+        "estado": "activo",
+    },
+]
+
+
+def test_documento_repetido_en_la_base_elige_el_registro_por_correo():
+    from foodpass_desktop.services.beneficiarios_service import asignar_registro
+
+    vista = _vista_con_cambio(
+        "1144098312", "Carlos E. Aprendiz", "carlos.aprendiz@soy.sena.edu.co"
+    )
+    asignar_registro(vista, ACTUALES_DUPLICADOS)
+    assert [c["id"] for c in vista.cambios] == [21]
+    assert vista.errores == []
+
+
+def test_plantilla_sin_cambios_no_genera_cambios_ni_errores():
+    from foodpass_desktop.services.beneficiarios_service import asignar_registro
+
+    vista = _vista_con_cambio(
+        "1144098312", "Carlos Eduardo Aprendiz", "carlos.aprendiz@soy.sena.edu.co"
+    )
+    asignar_registro(vista, ACTUALES_DUPLICADOS)
+    assert vista.cambios == [] and vista.errores == []
+
+
+def test_documento_repetido_sin_correo_que_coincida_es_error_de_la_fila():
+    from foodpass_desktop.services.beneficiarios_service import asignar_registro
+
+    vista = _vista_con_cambio("1144098312", "Otra Persona", "otra@soy.sena.edu.co")
+    asignar_registro(vista, ACTUALES_DUPLICADOS)
+    assert vista.cambios == []
+    assert vista.errores[0].fila == 7
+    assert "Documento repetido en la base" in vista.errores[0].motivo
+
+
+def test_aplicar_importacion_actualiza_por_id():
+    from foodpass_desktop.storage.consultas_bd import aplicar_importacion
+
+    conexion = ConexionFalsa()
+    aplicar_importacion(
+        [],
+        [
+            {
+                "id": 21,
+                "numero_documento": "1144098312",
+                "nombre_completo": "Carlos",
+                "email": "c@x.co",
+                "estado": "activo",
+            }
+        ],
+        [],
+        conectar=lambda: conexion,
+    )
+    sql, params = conexion.consultas[0]
+    assert sql.endswith("WHERE id=%s") and params[-1] == 21
+
+
+def test_formula_en_la_plantilla_se_rechaza_como_contenido_no_permitido(tmp_path):
+    import openpyxl
+
+    from foodpass_desktop.services.importacion_beneficiarios_service import (
+        generar_vista_previa_importacion,
+    )
+
+    ruta = tmp_path / "con_formula.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["numero_documento", "nombre_completo", "email", "estado"])
+    ws.append(
+        ["4004004004", '=HYPERLINK("http://x","clic")', "f@soy.sena.edu.co", "activo"]
+    )
+    wb.save(ruta)
+    vista = generar_vista_previa_importacion(ruta, [])
+    assert [e.motivo for e in vista.errores] == ["Contenido no permitido (=, +, -, @)"]
+    assert vista.altas == []

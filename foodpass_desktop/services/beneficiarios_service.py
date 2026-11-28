@@ -85,7 +85,51 @@ def vista_previa(ruta_archivo, actuales=None):
         filas.setdefault(_normalizar_fila_v21(valores)["numero_documento"], num)
     for reg in vista.altas + vista.cambios:
         reg["_fila"] = filas.get(str(reg["numero_documento"]), 0)
-    return validar_correos(vista, actuales)
+    return asignar_registro(validar_correos(vista, actuales), actuales)
+
+
+def asignar_registro(vista: VistaPreviaImportacion, actuales) -> VistaPreviaImportacion:
+    """Cada cambio apunta a un registro concreto (su id), no al documento.
+
+    La base no exige documento único y la web ha creado beneficiarios con el
+    mismo documento. Si se actualizara por documento, la fila cambiaría a todos
+    los que lo comparten y la importación entera fallaría por correo repetido.
+    Con varios registros del mismo documento se elige el del mismo correo; si
+    ninguno coincide, la fila se informa como error. Un cambio que deja el
+    registro igual se descarta.
+    """
+    por_doc = {}
+    for b in actuales:
+        por_doc.setdefault(str(b["numero_documento"]), []).append(b)
+    conservar = []
+    for reg in vista.cambios:
+        candidatos = por_doc.get(str(reg["numero_documento"]), [])
+        if len(candidatos) > 1:
+            correo = (reg.get("email") or "").lower()
+            candidatos = [
+                b for b in candidatos if (b.get("email") or "").lower() == correo
+            ]
+        if len(candidatos) != 1:
+            vista.errores.append(
+                ErrorFilaImportacion(
+                    fila=reg.get("_fila", 0),
+                    motivo="Documento repetido en la base: corrígelo en la pantalla Beneficiarios",
+                )
+            )
+            continue
+        actual = candidatos[0]
+        if (
+            actual.get("nombre_completo") == reg["nombre_completo"]
+            and (actual.get("email") or "").lower() == reg["email"]
+            and actual.get("estado") == reg["estado"]
+        ):
+            continue  # sin cambios reales
+        if actual.get("id"):
+            reg["id"] = actual["id"]
+        conservar.append(reg)
+    vista.cambios[:] = conservar
+    vista.errores.sort(key=lambda e: e.fila)
+    return vista
 
 
 def aplicar(vista: VistaPreviaImportacion, aplicar_bajas: bool):

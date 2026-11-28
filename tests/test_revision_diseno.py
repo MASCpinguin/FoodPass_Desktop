@@ -412,3 +412,14 @@ def test_formula_en_la_plantilla_se_rechaza_como_contenido_no_permitido(tmp_path
     vista = generar_vista_previa_importacion(ruta, [])
     assert [e.motivo for e in vista.errores] == ["Contenido no permitido (=, +, -, @)"]
     assert vista.altas == []
+
+
+def test_prueba_humo_del_ejecutable(app, tmp_path, monkeypatch):
+    from foodpass_desktop import main as principal
+    from foodpass_desktop import prueba_humo
+
+    monkeypatch.setattr(prueba_humo, "carpeta_aplicacion", lambda: tmp_path)
+    assert prueba_humo.solicitada(["FoodPass.exe", "--prueba-humo"])
+    assert not prueba_humo.solicitada(["FoodPass.exe"])
+    resultado = prueba_humo.ejecutar(app, principal.RECURSOS)
+    assert resultado["icono_svg"] and resultado["tema_qss"] and resultado["ventanas"]

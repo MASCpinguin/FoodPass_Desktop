@@ -38,6 +38,11 @@ def main():
     # (funciona igual en desarrollo y dentro del .exe).
     app.setStyleSheet(tema.replace("{RECURSOS}", RECURSOS.as_posix()))
 
+    from foodpass_desktop import prueba_humo
+
+    if prueba_humo.solicitada():  # FoodPass.exe --prueba-humo (CP-38)
+        return prueba_humo.correr(app, RECURSOS)
+
     auth = AuthService(cliente, crear_almacen())
     sesion = ControladorSesion(app, auth, cliente, minutos_bloqueo())
     sesion.iniciar()

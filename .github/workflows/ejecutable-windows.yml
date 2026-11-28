@@ -1,0 +1,64 @@
+name: Ejecutable Windows
+
+# CP-38 · RNF-ES23: genera FoodPass.exe en Windows, lo abre SIN Python en el
+# PATH con «--prueba-humo» y deja el ejecutable para descargarlo y probarlo en
+# un PC de la cafetería.
+
+on:
+  pull_request:
+    branches:
+      - develop
+  workflow_dispatch:
+
+jobs:
+  exe-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python (solo para construir)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Instalar dependencias y PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Construir FoodPass.exe
+        run: pyinstaller --noconfirm --clean FoodPass.spec
+
+      - name: Abrir el ejecutable sin Python
+        shell: pwsh
+        run: |
+          # Sin Python en el PATH ni variables de Python: como un PC limpio.
+          $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0"
+          Remove-Item Env:pythonLocation, Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
+          if (Get-Command python -ErrorAction SilentlyContinue) { throw "Python sigue en el PATH" }
+          Copy-Item .env.example dist\FoodPass\.env
+          $p = Start-Process -FilePath "dist\FoodPass\FoodPass.exe" -ArgumentList "--prueba-humo" -Wait -PassThru
+          Get-Content dist\FoodPass\prueba_humo.txt
+          if ($p.ExitCode -ne 0) { throw "La prueba de humo falló (código $($p.ExitCode))" }
+
+      - name: Comprobar que el .exe no lleva el .env
+        shell: pwsh
+        run: |
+          $hallados = Get-ChildItem dist\FoodPass\_internal -Recurse -Filter ".env*"
+          if ($hallados) { throw "El ejecutable incluye un .env: $hallados" }
+
+      - name: Empaquetar para descargar
+        shell: pwsh
+        run: |
+          Remove-Item dist\FoodPass\.env, dist\FoodPass\prueba_humo.txt -ErrorAction SilentlyContinue
+          Copy-Item .env.example dist\FoodPass\.env.example
+          Compress-Archive -Path dist\FoodPass -DestinationPath FoodPass-Windows.zip
+
+      - name: Subir FoodPass-Windows.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: FoodPass-Windows
+          path: FoodPass-Windows.zip
+          retention-days: 14

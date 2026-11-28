@@ -221,3 +221,9 @@ __marimo__/
 
 # Configuración local del editor
 .vscode/
+# Configuración del ejecutable del escritorio (sí se versiona)
+!FoodPass.spec
+.venv_build/
+
+# Resultado de FoodPass.exe --prueba-humo
+prueba_humo.txt

@@ -56,7 +56,7 @@ _ESCALA_HORA = "%I:%M %p"
 def _motivo_corto(tipo, datos):
     """Motivo breve para «Últimas lecturas» cuando no hay nombre que mostrar."""
     if tipo == "no_beneficiario":
-        return "No está en la base"
+        return "No es beneficiario"
     mensaje = (datos.get("mensaje") or "").lower()
     if "no encontrado" in mensaje:
         return "Código no encontrado"

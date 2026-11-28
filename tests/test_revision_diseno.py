@@ -291,3 +291,14 @@ def test_nombre_largo_baja_de_tamano_y_no_se_monta(app):
     )
     assert tarjeta.recuadro_foto.width() == 150  # modo compacto
     assert " OK" in tarjeta.lbl_estado_titulo.text()
+
+
+def test_no_beneficiario_habla_del_aprendiz_y_de_la_lista(app):
+    tarjeta = TarjetaResultado()
+    tarjeta.mostrar_resultado("no_beneficiario", {})
+    assert tarjeta.lbl_estado_titulo.text() == "NO ES BENEFICIARIO"
+    assert tarjeta.lbl_nombre.isHidden()
+    assert (
+        tarjeta.lbl_detalles.text()
+        == "El aprendiz no está en la lista de beneficiarios activos."
+    )

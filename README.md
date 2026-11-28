@@ -65,8 +65,8 @@ Códigos para la ventanilla (después de `sql/codigos_prueba.sql`, elige el serv
 |---|---|
 | `FP-A1B2C3`, `FP-B2C3D4`, `FP-C3D4E5`, `FP-D4E5F6` | Entrega registrada |
 | `FP-QR-PRUEBA-0001` … `0003` | Entrega con QR de la web |
-| `FP-E5F6A7` | No está en la base (no es beneficiario) |
-| `FP-F6A7B8` | No está en la base (inactivo) |
+| `FP-E5F6A7` | No es beneficiario (no está en la lista) |
+| `FP-F6A7B8` | No es beneficiario (inactivo en la lista) |
 | `FP-0A0B0C` | Código vencido |
 | F2 + documento `1001001100` | Canje manual |
 

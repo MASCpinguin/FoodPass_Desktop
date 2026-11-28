@@ -155,7 +155,7 @@ class CanjeService:
             return ResultadoCanje(
                 tipo="entregado",
                 datos={
-                    "nombre": canje.get("nombre", "Beneficiario"),
+                    "nombre": canje.get("nombre", "Aprendiz"),
                     "documento": canje.get("documento", ""),
                     "programa": canje.get("programa", ""),
                     "foto_url": canje.get("foto_url"),
@@ -170,7 +170,7 @@ class CanjeService:
                 return ResultadoCanje(
                     tipo="ya_recibio",
                     datos={
-                        "nombre": info.get("nombre", "Beneficiario"),
+                        "nombre": info.get("nombre", "Aprendiz"),
                         "documento": info.get("documento", ""),
                         "servicio": info.get("servicio", payload["servicio"]),
                         "hora": info.get("hora", "más temprano"),

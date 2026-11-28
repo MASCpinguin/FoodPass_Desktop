@@ -21,7 +21,7 @@ ESTADOS = {
     # Espacios que no se parten: si el título no cabe, baja «ALMUERZO OK» completo.
     "entregado": ("✓", "VALIDADO\u00a0— {servicio}\u00a0OK"),
     "ya_recibio": ("✕", "YA RECIBIÓ HOY"),
-    "no_beneficiario": ("✕", "NO ESTÁ EN LA BASE"),
+    "no_beneficiario": ("✕", "NO ES BENEFICIARIO"),
     "no_reconocido": ("✕", "CÓDIGO NO RECONOCIDO"),
     "error_conexion": ("!", "NO SE REGISTRÓ"),
     "anulado": ("↺", "CANJE ANULADO"),
@@ -194,7 +194,7 @@ class TarjetaResultado(QFrame):
         if tipo == "entregado":
             servicio = datos.get("servicio", "")
             self._aplicar_estado("entregado", servicio=servicio.upper())
-            self.lbl_nombre.setText(nombre or "Beneficiario")
+            self.lbl_nombre.setText(nombre or "Aprendiz")
             self._mostrar_documento(documento)
             manual = " · Manual" if datos.get("modalidad") == "manual" else ""
             self.lbl_chip.setText(
@@ -204,7 +204,7 @@ class TarjetaResultado(QFrame):
             self.lbl_detalles.setText("Compara nombre y documento con la persona.")
         elif tipo == "ya_recibio":
             self._aplicar_estado("ya_recibio")
-            self.lbl_nombre.setText(nombre or "Beneficiario")
+            self.lbl_nombre.setText(nombre or "Aprendiz")
             self._mostrar_documento(documento)
             servicio = (datos.get("servicio") or "un servicio").lower()
             hora = datos.get("hora", "")
@@ -212,11 +212,12 @@ class TarjetaResultado(QFrame):
             self.lbl_detalles.setText(texto + ". Solo un servicio al día.")
         elif tipo == "no_beneficiario":
             self._aplicar_estado("no_beneficiario")
-            self.lbl_nombre.setText("No registrado")
+            # Sin persona que mostrar: el título y el detalle lo dicen todo.
+            self.lbl_nombre.setVisible(False)
             self.lbl_detalles.setText(
                 datos.get(
                     "mensaje",
-                    "No es beneficiario activo. Usa F2 si tiene su documento.",
+                    "El aprendiz no está en la lista de beneficiarios activos.",
                 )
             )
         elif tipo == "no_reconocido":

@@ -151,7 +151,9 @@ class CanjesBD:
                 # La tabla canjes exige usuario: sin cuenta no hay canje.
                 raise _Resultado(
                     "no_beneficiario",
-                    {"mensaje": "Es beneficiario pero no tiene cuenta en FoodPass"},
+                    {
+                        "mensaje": "Está en la lista de beneficiarios, pero no tiene cuenta en FoodPass."
+                    },
                 )
             raise _Resultado("no_beneficiario")
         return self._entregar(cur, fila["id"], servicio, "manual", motivo=motivo)

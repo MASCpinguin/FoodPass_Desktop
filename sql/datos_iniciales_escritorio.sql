@@ -7,7 +7,7 @@
 SET NAMES utf8mb4;
 
 -- 1. Cuenta del operador de la cafetería con rol admin.
---    Contraseña temporal = la del seeder de prueba (FoodPass2026!). Cambiarla al primer uso.
+--    La contraseña temporal se entrega al equipo por un canal interno. Cambiarla al primer uso.
 INSERT INTO `usuarios` (`nombre`, `email`, `password_hash`, `documento`, `activo`)
 VALUES ('Operador Cafetería', 'operador.cafeteria@foodpass.com',
         '$2b$10$CuWH.8ggbSn4nI34F5NZPOUGOqbhxQHWCaQOrjxaXWBEVM.vlLi5a', NULL, 1);

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from foodpass_desktop.api.errores import SinConexionError
+from foodpass_desktop.api.errores import ApiError, SinConexionError
 from foodpass_desktop.api.escritorio import ApiEscritorio, api_escritorio
 from foodpass_desktop.api.trabajador import ejecutar_en_segundo_plano
 from foodpass_desktop.services import beneficiarios_service, resumen_service
@@ -342,8 +342,15 @@ class VentanaPrincipal(QMainWindow):
         if self.diferido.lista_desactualizada():
             self.descargar_lista()
 
-    def _sigue_sin_red(self, _error):
+    def _sigue_sin_red(self, error):
         self._reconectando = False
+        if isinstance(error, ApiError):
+            # H-01: la API respondió pero no aceptó el envío (401, 403, 5xx). Hay
+            # conexión; la cola sigue intacta y se reintenta en 30 s.
+            if self._conectar:
+                self._timer_reconexion.start()
+            self._pintar_conexion()
+            return
         if self.en_linea:
             self.pasar_a_diferido()
         else:

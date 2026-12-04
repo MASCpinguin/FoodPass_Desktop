@@ -118,6 +118,7 @@ def login():
             "id": operador["id"],
             "nombre": operador["nombre"],
             "email": operador["email"],
+            "role": "admin",  # D-32: el escritorio exige user.role = admin
         },
     })
 

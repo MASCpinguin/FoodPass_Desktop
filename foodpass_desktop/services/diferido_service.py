@@ -197,7 +197,9 @@ class DiferidoService:
 
     # --- sincronización (EP-14) ---------------------------------------------------
     def sincronizar(self):
-        """Envía la cola en lotes de 200. Lanza SinConexionError si se cae la red."""
+        """Envía la cola en lotes de 200. Lanza SinConexionError si se cae la red
+        y ApiError si la API rechaza el envío por algo distinto a los datos; en
+        ambos casos la cola queda intacta."""
         resumen = {"registrados": 0, "ya_sincronizados": 0, "conflictos": 0, "errores": 0}
         while True:
             with self._candado:
@@ -209,7 +211,11 @@ class DiferidoService:
             try:
                 respuesta = self._api.sincronizar(envio)
             except ApiError as e:
-                # Lote rechazado entero (no debería pasar): se reporta y se libera la cola
+                # H-01: solo un error de datos (400) se reporta por canje. Sesión
+                # vencida (401), sin permiso (403) o falla del servidor (5xx) no
+                # dicen nada de los canjes: la cola se conserva para reintentar.
+                if e.codigo != "DATOS_INVALIDOS":
+                    raise
                 respuesta = {"resultados": [{"id_local": c["id_local"], "resultado": "error", "code": e.codigo} for c in lote]}
             por_id = {c["id_local"]: c for c in lote}
             conflictos = []

@@ -45,10 +45,11 @@ def consultar_reporte(desde: str, hasta: str, servicio=None, api=None) -> dict:
         for f in data.get("filas", [])
     ]
     t = data.get("totales", {})
+    # H-02: siempre las tres claves, con o sin filtro; los servicios que no se
+    # consultaron quedan en 0. La pantalla y el Excel reciben la misma forma.
     totales = {
-        s.lower(): int(t.get(s, 0))
+        s.lower(): int(t.get(s, 0)) if not servicio or s == servicio else 0
         for s in ("Desayuno", "Almuerzo", "Refrigerio")
-        if not servicio or s == servicio
     }
     return {
         "desde": desde,
@@ -157,6 +158,8 @@ def exportar_entregas(reporte: dict, ruta: str | Path, ahora=None) -> Path:
         ws.cell(row=fila, column=col).border = borde
     fila += 1
     for servicio_nombre, total in reporte["totales"].items():
+        if reporte.get("servicio") and servicio_nombre != reporte["servicio"].lower():
+            continue  # con filtro, el Excel muestra solo el servicio consultado
         ws.cell(row=fila, column=1, value=servicio_nombre.capitalize()).border = borde
         celda = ws.cell(row=fila, column=2, value=total)
         celda.border = borde

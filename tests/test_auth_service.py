@@ -73,6 +73,7 @@ RESPUESTA_LOGIN = {
         "id": 7,
         "nombre": "Operador de prueba",
         "email": "operador@foodpass.co",
+        "role": "admin",  # EP-01 envía el rol (contrato v3.0, D-32)
     },
 }
 

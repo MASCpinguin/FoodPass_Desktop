@@ -1,21 +1,64 @@
-"""Archivos Excel del escritorio: reporte de entregas (RF-ES24) y plantilla de
-beneficiarios (RF-ES27). Sin Qt: las pantallas solo eligen la ruta.
+"""Reporte de canjes (RF-ES24 · CU-06): consulta con EP-13 y Excel.
+
+Sin Qt: las pantallas solo eligen la ruta. La plantilla de beneficiarios se
+retiró en la v3.0 (la lista la gestiona Bienestar al Aprendiz).
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-from foodpass_desktop.utils.seguridad_excel import (
-    aplicar_formato_texto,
-    sanitizar_valor_exportacion,
-)
+from foodpass_desktop.api.escritorio import api_escritorio
+from foodpass_desktop.utils.seguridad_excel import sanitizar_valor_exportacion
 
 VERDE_SELVA = "283618"
 GRIS_FONDO = "F8F9FA"
-COLUMNAS_PLANTILLA = ["numero_documento", "nombre_completo", "email", "estado"]
+MAX_DIAS = 93
+MODALIDADES = {
+    "qr": "QR",
+    "codigo": "Código",
+    "documento": "Documento (F2)",
+    "diferido": "Diferido",
+    "otros": "Otra vía",
+}
+
+
+def consultar_reporte(desde: str, hasta: str, servicio=None, api=None) -> dict:
+    """EP-13 con los filtros de la pantalla. Lanza ValueError si el rango no sirve."""
+    d1, d2 = date.fromisoformat(desde), date.fromisoformat(hasta)
+    if d1 > d2:
+        raise ValueError("La fecha «Desde» no puede ser mayor que «Hasta».")
+    if (d2 - d1).days + 1 > MAX_DIAS:
+        raise ValueError(f"El periodo máximo es de {MAX_DIAS} días.")
+    data = (api or api_escritorio).reporte(desde, hasta, tipo=servicio, estado="entregado")
+    detalle = [
+        {
+            "fecha_hora": f.get("fecha_canje", ""),
+            "documento": f.get("documento") or "",
+            "nombre": f.get("nombre") or "",
+            "ficha": f.get("ficha") or "",
+            "servicio": f.get("tipo_canje") or "",
+            "modalidad": MODALIDADES.get(f.get("origen"), "Otra vía"),
+        }
+        for f in data.get("filas", [])
+    ]
+    t = data.get("totales", {})
+    totales = {
+        s.lower(): int(t.get(s, 0))
+        for s in ("Desayuno", "Almuerzo", "Refrigerio")
+        if not servicio or s == servicio
+    }
+    return {
+        "desde": desde,
+        "hasta": hasta,
+        "servicio": servicio,
+        "detalle": detalle,
+        "totales": totales,
+        "total": sum(totales.values()),
+        "anulados": int(t.get("anulados", 0)),
+    }
 
 
 def nombre_archivo(reporte: str, ahora=None) -> str:
@@ -141,78 +184,6 @@ def exportar_entregas(reporte: dict, ruta: str | Path, ahora=None) -> Path:
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ruta = Path(ruta)
-    wb.save(ruta)
-    return ruta
-
-
-def crear_plantilla_beneficiarios(ruta: str | Path, beneficiarios=None) -> Path:
-    """RF-ES27: plantilla con la lista actual de beneficiarios.
-
-    Trae los beneficiarios que ya están en la base para que el operador agregue
-    filas, corrija datos o cambie el estado y vuelva a importar: lo que no cambia
-    no genera movimientos en la vista previa. Sin lista, queda solo el encabezado.
-    """
-    from openpyxl.worksheet.datavalidation import DataValidation
-
-    filas = list(beneficiarios or [])
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Beneficiarios"
-    aplicar_formato_texto(ws, len(COLUMNAS_PLANTILLA), max(500, len(filas) + 200))
-    _encabezado_tabla(ws, 1, COLUMNAS_PLANTILLA)
-    for i, b in enumerate(filas, start=2):
-        valores = (
-            b.get("numero_documento", ""),
-            b.get("nombre_completo", ""),
-            b.get("email", ""),
-            b.get("estado", "activo"),
-        )
-        for col, valor in enumerate(valores, start=1):
-            ws.cell(row=i, column=col, value=str(valor or ""))
-    for letra, ancho in zip("ABCD", (20, 36, 34, 12)):
-        ws.column_dimensions[letra].width = ancho
-    ws.freeze_panes = "A2"
-    estado = DataValidation(
-        type="list",
-        formula1='"activo,inactivo"',
-        allow_blank=True,
-        errorTitle="Estado no válido",
-        error="Escribe activo o inactivo.",
-    )
-    ws.add_data_validation(estado)
-    estado.add(f"D2:D{max(500, len(filas) + 200)}")
-    ayuda = wb.create_sheet("Instrucciones")
-    for fila in (
-        ["Cómo usar la hoja «Beneficiarios»"],
-        [
-            "Qué trae",
-            "La lista actual de beneficiarios. Agrega filas al final, corrige datos "
-            "o cambia el estado, guarda y usa «Importar archivo».",
-        ],
-        [
-            "numero_documento",
-            "Solo números, sin puntos ni espacios. Obligatorio y sin repetir.",
-        ],
-        ["nombre_completo", "Nombre y apellidos."],
-        ["email", "Correo del aprendiz. Obligatorio y sin repetir."],
-        ["estado", "activo o inactivo (lista desplegable)."],
-        [
-            "Bajas",
-            "Si borras una fila, esa persona solo queda inactiva si marcas "
-            "«Aplicar bajas» en la vista previa.",
-        ],
-        ["Importante", "No escribas celdas que empiecen por =, +, - o @: se rechazan."],
-        [],
-        ["Ejemplo de fila"],
-        ["1001001100", "Ana Gómez", "aprendiz1@soy.sena.edu.co", "activo"],
-    ):
-        ayuda.append(fila)
-    ayuda["A1"].font = Font(bold=True, color=VERDE_SELVA)
-    ayuda["A10"].font = Font(bold=True, color=VERDE_SELVA)
-    ayuda.column_dimensions["A"].width = 22
-    ayuda.column_dimensions["B"].width = 70
-    ayuda.column_dimensions["C"].width = 30
     ruta = Path(ruta)
     wb.save(ruta)
     return ruta

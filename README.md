@@ -1,24 +1,23 @@
 # FoodPass Desktop
 
-Aplicación de escritorio de FoodPass para la ventanilla de la cafetería del SENA (CEAI): entrega del apoyo de alimentación con el QR de la web o el código del celular, canje por documento (F2), anulación, panel del día, beneficiarios y reporte de entregas en Excel.
+Aplicación de escritorio de FoodPass para la ventanilla de la cafetería del SENA (CEAI): canje del apoyo de alimentación con el código FoodPass (QR o código corto), canje por documento con F2, anulación en 2 minutos, consulta de beneficiarios, resumen del día y reporte de canjes en Excel.
 
-Inicia sesión con la API FoodPass (Node.js) y trabaja directamente sobre la base MySQL `foodpass_v2`, la misma que usan la web y la API.
+**Arquitectura API-first (v3.0):** el escritorio no se conecta a la base de datos. Todo pasa por la API FoodPass (Node.js), módulo `/api/escritorio` (contrato de integración v3.0). Si la API no responde, la app sigue en **modo diferido**: canje por documento contra una lista local y envío automático al volver la conexión.
 
 ## Requisitos
 - Windows 10/11
 - Python 3.14 (sirve desde 3.12)
 - Git
-- XAMPP (MySQL y phpMyAdmin) para la base de prueba
-- Node.js LTS para la API FoodPass ([valencia4414/FoodPass_API](https://github.com/valencia4414/FoodPass_API))
+- XAMPP (MySQL y phpMyAdmin) para la base del proyecto
+- Node.js LTS para la API FoodPass ([valencia4414/FoodPass_API](https://github.com/valencia4414/FoodPass_API)), con el módulo `/api/escritorio`
 
 ## Puesta en marcha (unos 10 minutos)
 
 ### 1. Base de datos
 1. En XAMPP, enciende **MySQL** y abre `http://localhost/phpmyadmin`.
-2. Crea la base `foodpass_v2` con cotejamiento `utf8mb4_unicode_ci`.
-3. Pestaña **Importar** → `sql/foodpass_v2_escritorio_demo.sql`.
-   > Ese archivo borra y recrea las tablas: impórtalo solo en una base nueva.
-4. Pestaña **SQL** → pega y ejecuta `sql/codigos_prueba.sql` (crea códigos para probar la ventanilla).
+2. Importa la base del proyecto (**foodpass_db2.3**) si aún no existe.
+3. Con la base seleccionada, pestaña **SQL** → pega y ejecuta `sql/datos_iniciales_escritorio.sql`.
+   > Solo inserta datos (no cambia el esquema): la cuenta del operador con rol admin y la lista de beneficiarios del entorno simulado.
 
 ### 2. API FoodPass
 En la carpeta de la API crea un `.env`:
@@ -28,14 +27,14 @@ DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_USER=root
 DB_PASSWORD=
-DB_NAME=foodpass_v2
+DB_NAME=foodpass_db2.0
 JWT_SECRET=una-frase-larga
 JWT_EXPIRES_IN=7d
 ```
-y enciéndela (deja la terminal abierta):
+`DB_NAME` es el nombre con que quedó la base en phpMyAdmin. Enciéndela (deja la terminal abierta):
 ```bat
 npm install
-node index.js
+npm start
 ```
 
 ### 3. Escritorio
@@ -49,26 +48,19 @@ pip install -r requirements-dev.txt
 copy .env.example .env
 python -m foodpass_desktop
 ```
-El `.env.example` ya trae los valores para XAMPP y la API en el mismo equipo.
+El `.env` del escritorio solo lleva `API_URL` y parámetros (raciones previstas, bloqueo, sonidos). **No lleva datos de la base.** Si la API está en otro equipo: `API_URL=http://192.168.1.10:3000/api`.
 
 **Sin usar la terminal:** doble clic en `CREAR_EXE.bat` (instala todo y genera el ejecutable) y luego `ABRIR_SIN_EXE.bat` para abrir la app.
 
-### Cuentas de prueba
-| Cuenta | Correo | Contraseña |
+### Cuentas y datos de prueba
+| Para qué | Dato | Contraseña |
 |---|---|---|
-| Operador | operador@foodpass.com | FoodPass2026! |
-| Aprendices | aprendiz1@soy.sena.edu.co … aprendiz19@soy.sena.edu.co | Aprendiz2026! |
+| Entrar al escritorio | operador.cafeteria@foodpass.com | FoodPass2026! (temporal) |
+| Generar códigos en la app móvil | beneficiario.felipe.rios1@sena.edu.co y los demás de la base | FoodPass2026! |
+| «Es beneficiario pero no tiene cuenta» | F2 + documento `1040009999` | — |
+| «Beneficiario inactivo» | F2 + documento `1040002900` | — |
 
-Códigos para la ventanilla (después de `sql/codigos_prueba.sql`, elige el servicio con F5/F6/F7):
-
-| Código | Resultado |
-|---|---|
-| `FP-A1B2C3`, `FP-B2C3D4`, `FP-C3D4E5`, `FP-D4E5F6` | Entrega registrada |
-| `FP-QR-PRUEBA-0001` … `0003` | Entrega con QR de la web |
-| `FP-E5F6A7` | No es beneficiario (no está en la lista) |
-| `FP-F6A7B8` | No es beneficiario (inactivo en la lista) |
-| `FP-0A0B0C` | Código vencido |
-| F2 + documento `1001001100` | Canje manual |
+En la Ventanilla el servicio viene elegido por la hora; F5 / F6 / F7 lo cambian. Se escanea el QR (o se digita el código `FP-XXXXXX`) y Enter. Sin código: F2, documento y Enter.
 
 ## Ejecutable (.exe)
 ```bat
@@ -95,15 +87,16 @@ El CI de GitHub corre ambos en cada Pull Request hacia `develop`.
 ## Estructura
 ```text
 foodpass_desktop/
-├── api/          Cliente HTTP de la API y tareas en segundo plano
-├── core/         Configuración (.env), sesión e inactividad
-├── services/     Reglas: sesión, canje, beneficiarios, reportes
-├── storage/      MySQL (canje transaccional, consultas) y token (keyring)
+├── api/          Cliente HTTP (cliente.py), endpoints de /api/escritorio (escritorio.py),
+│                 catálogo de códigos (errores.py) y tareas en segundo plano
+├── core/         Configuración (.env), sesión, inactividad y sonidos
+├── services/     Canje, modo diferido, beneficiarios, resumen, reporte y lector
+├── storage/      Token (keyring) y archivos locales del modo diferido (local_json.py)
 ├── ui/           Ventanas, pantallas y componentes (PySide6)
-├── utils/        Seguridad de Excel y control del reloj
+├── utils/        Servicio por hora, seguridad de Excel y control del reloj
 └── resources/    Tema (tema.qss), fuentes Poppins, logos e iconos
-sql/              Base de demostración, códigos de prueba y cambios para la base real
-tests/            Pruebas pytest
+sql/              datos_iniciales_escritorio.sql (solo datos, para la base del proyecto)
+tests/            Pruebas pytest (sin API ni base: usan una API falsa en memoria)
 tools/mock_api/   Servidor simulado de la API (primeras versiones)
 ```
 Más detalle en el **Manual técnico** (documento 09).

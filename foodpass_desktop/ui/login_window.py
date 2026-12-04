@@ -150,8 +150,8 @@ class LoginWindow(QWidget):
         caja.addSpacing(12)
         for texto in (
             "Un servicio al día por aprendiz, sin duplicados",
-            "QR de la web y código del celular",
-            "Búsqueda por documento como respaldo del código",
+            "Código FoodPass y canje por documento con autocompletado",
+            "Sigue funcionando sin conexión (modo diferido)",
             "Reportes listos en Excel",
         ):
             caja.addLayout(_punto_marca(texto))

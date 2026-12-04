@@ -9,7 +9,6 @@ a = Analysis(
     hiddenimports=[
         "keyring.backends.Windows",
         "keyring.backends.fail",
-        "pymysql",
         "openpyxl",
     ],
     excludes=["tkinter", "unittest", "pytest", "tools"],

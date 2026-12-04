@@ -175,48 +175,46 @@ QPushButton#btnServicioPildora:hover { background-color: #F1F5F9; }
 QPushButton#btnServicioPildora:checked { background-color: #283618; color: #FFFFFF; font-weight: 600; }
 QPushButton#btnServicioPildora:focus { border: 3px solid #F97F2D; }
 
-QLabel#avisoServicio[activo="false"] {
+QLabel#origenServicio { color: #64748B; font-size: 12px; padding-right: 8px; }
+QLabel#avisoFranja {
     background-color: #FDF3E1; color: #7A5300; border-left: 4px solid #F0AD4E;
-    border-radius: 12px; padding: 12px 14px; font-weight: 500;
-}
-QLabel#avisoServicio[activo="true"] {
-    background-color: #E3F4E4; color: #1F7A24; border-left: 4px solid #2F9B34;
-    border-radius: 12px; padding: 12px 14px; font-weight: 600;
+    border-radius: 12px; padding: 10px 14px; font-weight: 600;
 }
 
 QFrame#cajaLecturaQR { background-color: #FFFFFF; border: 3px solid #F97F2D; border-radius: 12px; min-height: 64px; }
-QFrame#cajaLecturaQR[habilitado="false"] { border: 3px solid #CBD5E1; background-color: #F1F5F9; }
-QLabel#iconoLectura { color: #283618; font-size: 24px; font-weight: 700; }
+QFrame#cajaLecturaQR[modo="documento"] { border: 3px solid #B5541C; background-color: #FFFBF7; }
+QLabel#iconoLectura { color: #94A3B8; font-size: 22px; font-weight: 700; }
+QLabel#chipModoLectura { border-radius: 8px; padding: 4px 10px; font-size: 13px; font-weight: 600; background-color: #E3F4E4; color: #1F7A24; }
+QLabel#chipModoLectura[modo="documento"] { background-color: #FEEBDD; color: #9A4A14; }
 QLineEdit#inputLecturaQR { background: transparent; border: none; font-size: 18px; font-weight: 600; min-height: 56px; color: #1E293B; }
-QLineEdit#inputLecturaQR:disabled { color: #64748B; }
-QPushButton#btnAtajoManual { background-color: #283618; color: #FFFFFF; border: none; min-height: 48px; }
-QPushButton#btnAtajoManual:disabled { background-color: #E2E8F0; color: #475569; }
+QPushButton#btnAtajoManual { background-color: #E2E8F0; color: #1E293B; border: none; border-radius: 8px; min-height: 46px; padding: 0 16px; font-weight: 500; }
+QPushButton#btnAtajoManual:hover { background-color: #CBD5E1; }
+QComboBox#comboMotivoManual { min-height: 40px; font-size: 13px; }
+QLabel#ayudaLectura { color: #1F7A24; background-color: #E3F4E4; border-radius: 8px; padding: 8px 12px; font-weight: 500; }
+
+QFrame#panelSugerencias { background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; }
+QListWidget#listaSugerencias { border: none; background: transparent; font-size: 15px; outline: none; }
+QListWidget#listaSugerencias::item { min-height: 44px; padding: 0 16px; border-bottom: 1px solid #F1F5F9; color: #1E293B; }
+QListWidget#listaSugerencias::item:selected { background-color: #FEEBDD; color: #1E293B; }
+QLabel#ayudaSugerencias { color: #64748B; font-size: 13px; padding: 10px 16px; }
+QLabel#franjaAtajos { color: #64748B; font-size: 12px; padding: 4px 2px; }
 
 QFrame#tarjetaResultado { background-color: #FFFFFF; border: 2px solid #E2E8F0; border-radius: 12px; }
-QFrame#tarjetaResultado[estado="reposo"] { border: 2px dashed #CBD5E1; }
-QFrame#tarjetaResultado[estado="entregado"] { border: 3px solid #2F9B34; background-color: #FFFFFF; }
-QFrame#tarjetaResultado[estado="ya_recibio"],
-QFrame#tarjetaResultado[estado="no_beneficiario"],
-QFrame#tarjetaResultado[estado="no_reconocido"] { border: 3px solid #B92F2B; background-color: #FDECEA; }
-QFrame#tarjetaResultado[estado="error_conexion"] { border: 3px solid #F0AD4E; background-color: #FDF3E1; }
-QFrame#tarjetaResultado[estado="anulado"] { border: 3px solid #475569; background-color: #F1F5F9; }
+QFrame#tarjetaResultado[tono="reposo"] { border: 2px dashed #CBD5E1; }
+QFrame#tarjetaResultado[tono="verde"] { border: 3px solid #2F9B34; background-color: #E3F4E4; }
+QFrame#tarjetaResultado[tono="rojo"] { border: 3px solid #B92F2B; background-color: #FDECEA; }
+QFrame#tarjetaResultado[tono="ambar"] { border: 3px solid #F0AD4E; background-color: #FDF3E1; }
+QFrame#tarjetaResultado[tono="gris"] { border: 3px solid #475569; background-color: #F1F5F9; }
 
 QFrame#recuadroFoto { background-color: #E2E8F0; border: none; border-radius: 100px; }
 QLabel#lblSinFoto { color: #475569; font-size: 13px; font-weight: 500; }
 QLabel#lblEstadoIcono { font-size: 30px; font-weight: 700; color: #283618; }
-QLabel#lblEstadoIcono[estado="entregado"] { color: #1F7A24; }
-QLabel#lblEstadoIcono[estado="ya_recibio"],
-QLabel#lblEstadoIcono[estado="no_beneficiario"],
-QLabel#lblEstadoIcono[estado="no_reconocido"] { color: #B92F2B; }
-QLabel#lblEstadoIcono[estado="error_conexion"] { color: #7A5300; }
-QLabel#lblEstadoIcono[estado="anulado"] { color: #475569; }
+QLabel#lblEstadoIcono[tono="verde"], QLabel#lblEstadoTitulo[tono="verde"] { color: #1F7A24; }
+QLabel#lblEstadoIcono[tono="rojo"], QLabel#lblEstadoTitulo[tono="rojo"] { color: #B92F2B; }
+QLabel#lblEstadoIcono[tono="ambar"], QLabel#lblEstadoTitulo[tono="ambar"] { color: #7A5300; }
+QLabel#lblEstadoIcono[tono="gris"], QLabel#lblEstadoTitulo[tono="gris"] { color: #475569; }
 QLabel#lblEstadoTitulo { font-size: 24px; font-weight: 700; color: #283618; }
-QLabel#lblEstadoTitulo[estado="entregado"] { color: #1F7A24; }
-QLabel#lblEstadoTitulo[estado="ya_recibio"],
-QLabel#lblEstadoTitulo[estado="no_beneficiario"],
-QLabel#lblEstadoTitulo[estado="no_reconocido"] { color: #B92F2B; }
-QLabel#lblEstadoTitulo[estado="error_conexion"] { color: #7A5300; }
-QLabel#lblEstadoTitulo[estado="anulado"] { color: #475569; }
+QLabel#lblServicioGrande { color: #1F7A24; font-size: 46px; font-weight: 700; }
 QLabel#lblNombreAprendiz { color: #1E293B; font-size: 32px; font-weight: 700; }
 QLabel#lblNombreAprendiz[estado="reposo"] { color: #64748B; }
 QLabel#lblDocumentoAprendiz { color: #1E293B; font-size: 18px; font-weight: 600; }
@@ -232,7 +230,7 @@ QDialog { background-color: #FFFFFF; }
 QLabel#tituloDialogoManual, QLabel#tituloDialogo { color: #283618; font-size: 22px; font-weight: 700; }
 QLabel#etiquetaCampoManual, QLabel#etiquetaCampo { color: #1E293B; font-size: 14px; font-weight: 500; }
 QLabel#errorDialogo { color: #B92F2B; font-size: 13px; font-weight: 500; }
-QLineEdit#inputDocumentoManual, QComboBox#comboMotivoManual { min-height: 50px; font-size: 16px; }
+QLineEdit#inputDocumentoManual { min-height: 50px; font-size: 16px; }
 QPushButton#btnConfirmarManual { background-color: #F97F2D; color: #1A1A1A; border: none; font-weight: 600; }
 QPushButton#btnConfirmarManual:hover { background-color: #E8701F; }
 QPushButton#btnCancelarManual { background-color: #FFFFFF; color: #283618; border: 1px solid #CBD5E1; }

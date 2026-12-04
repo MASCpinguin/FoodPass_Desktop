@@ -6,9 +6,11 @@ EP-02 /auth/logout (05 Contrato de endpoints).
 
 v2.2 (C2.2-01 y C2.2-04): acepta la respuesta real de la API FoodPass
 ({"success", "message", "data": {"token", "user"}}), cuenta los intentos
-fallidos y bloquea 5 min en el equipo (la API no lo hace), muestra el aviso de
-soporte técnico (RF-ES39) y verifica en la base que la cuenta sea de cafetería
-(RN16).
+fallidos y bloquea 5 min en el equipo (la API no lo hace) y muestra el aviso de
+soporte técnico (RF-ES39).
+
+v3.0 (API-first): el rol se verifica con la respuesta del login (user.role =
+admin, D-32); el escritorio ya no consulta la base de datos.
 """
 
 import base64
@@ -156,15 +158,17 @@ def _expira_jwt(token):
         return None
 
 
-def _verificador_por_defecto(usuario_id):
-    """RN16 con la base de datos; sin base configurada no se verifica."""
-    from foodpass_desktop.storage import bd
+ROL_ESCRITORIO = "admin"  # D-32: el operador entra con una cuenta de rol admin
 
-    if not bd.configurada() or usuario_id is None:
-        return True
-    from foodpass_desktop.storage.consultas_bd import rol_permitido
 
-    return rol_permitido(usuario_id)
+def rol_permitido(usuario):
+    """RN16 con la respuesta de EP-01: solo continúa si user.role = admin.
+
+    La API además exige el rol en cada endpoint de /api/escritorio (403
+    SIN_PERMISO), así que esta revisión es para avisar de una vez en el login.
+    """
+    rol = (usuario or {}).get("role")
+    return rol is None or str(rol).lower() == ROL_ESCRITORIO
 
 
 def _hash_pin(pin, sal):
@@ -181,7 +185,7 @@ class AuthService:
         self, cliente, almacen, reloj=_ahora, dispositivo=None, verificar_rol=None
     ):
         self._cliente = cliente
-        self._verificar_rol = verificar_rol or _verificador_por_defecto
+        self._verificar_rol = verificar_rol
         self._intentos_fallidos = 0
         self._almacen = almacen
         self._reloj = reloj
@@ -230,10 +234,10 @@ class AuthService:
             "nombre": usuario.get("nombre") or usuario.get("name") or "",
             "email": usuario.get("email") or email,
         }
-        try:
+        if self._verificar_rol is not None:
             permitido = self._verificar_rol(operador["id"])
-        except Exception as e:  # la base no responde
-            raise ErrorInicioSesion("SIN_CONEXION") from e
+        else:
+            permitido = rol_permitido(usuario)
         if not permitido:
             raise ErrorInicioSesion("SIN_ROL_CAFETERIA")
 

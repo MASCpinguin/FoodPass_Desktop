@@ -4,7 +4,7 @@ from pathlib import Path
 
 from foodpass_desktop.core.config import cargar_env
 
-cargar_env()  # antes de crear el cliente de la API: lee API_URL y DB_* del .env
+cargar_env()  # antes de crear el cliente de la API: lee API_URL del .env
 
 from PySide6.QtGui import QFontDatabase, QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402

@@ -1,5 +1,5 @@
-"""Pantalla 5 · Resumen del día (RF-ES05 · CU-12) y diálogo del reporte de
-entregas con exportación a Excel (RF-ES24 · CU-06).
+"""Resumen del día (RF-ES01, RF-ES11 · CU-02 · UX-13) y diálogo del reporte de
+canjes con exportación a Excel (RF-ES24 · CU-06). Datos: EP-12 y EP-13.
 """
 
 from datetime import date
@@ -23,14 +23,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from foodpass_desktop.api.errores import ApiError, SinConexionError, mensaje_de
 from foodpass_desktop.api.trabajador import ejecutar_en_segundo_plano
+from foodpass_desktop.core.config import porcentaje_alerta, raciones_previstas
 from foodpass_desktop.services import reportes_service
-from foodpass_desktop.storage import consultas_bd
+from foodpass_desktop.services.resumen_service import SERVICIOS, calcular_alertas
 from foodpass_desktop.ui.widgets import (
     Aviso,
     BotonNeutro,
     BotonPrincipal,
-    BotonSecundario,
     TarjetaMetrica,
     etiqueta,
 )
@@ -65,30 +66,27 @@ def fecha_legible(fecha):
 
 
 class ResumenView(QWidget):
-    actualizar_solicitado = Signal()
+    """Resumen del día (UX-13): avance por servicio, total, modalidad, anulados,
+    alertas y canjes en conflicto del modo diferido. Se actualiza solo cada 30 s."""
+
     abrir_reporte = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("paginaContenido")
+        self._ultimo = None
         raiz = QVBoxLayout(self)
         raiz.setContentsMargins(36, 30, 36, 28)
-        raiz.setSpacing(18)
+        raiz.setSpacing(16)
         encabezado = QHBoxLayout()
         col = QVBoxLayout()
         col.addWidget(etiqueta("Resumen del día", "tituloPantalla", False))
-        self.lbl_fecha = etiqueta(
-            "Se calcula con los canjes registrados. No se guarda.",
-            "descripcionPantalla",
-        )
+        self.lbl_fecha = etiqueta("Se actualiza solo cada 30 s · no se guarda", "descripcionPantalla")
         col.addWidget(self.lbl_fecha)
         encabezado.addLayout(col, 1)
-        self.btn_reporte = BotonSecundario("Reporte de canjes")
+        self.btn_reporte = BotonPrincipal("Reporte de canjes")
         self.btn_reporte.clicked.connect(self.abrir_reporte.emit)
-        self.btn_actualizar = BotonPrincipal("Actualizar")
-        self.btn_actualizar.clicked.connect(self.actualizar_solicitado.emit)
-        encabezado.addWidget(self.btn_reporte)
-        encabezado.addWidget(self.btn_actualizar)
+        encabezado.addWidget(self.btn_reporte, 0, Qt.AlignmentFlag.AlignTop)
         raiz.addLayout(encabezado)
 
         self.aviso = Aviso("", "advertencia")
@@ -96,40 +94,111 @@ class ResumenView(QWidget):
 
         rejilla = QGridLayout()
         rejilla.setSpacing(16)
-        self.total = TarjetaMetrica("Total de canjes", destacada=True)
-        rejilla.addWidget(self.total, 0, 0, 2, 1)
         self.servicios = {}
-        for i, s in enumerate(("desayuno", "almuerzo", "refrigerio")):
-            t = TarjetaMetrica(s.capitalize())
+        for i, s in enumerate(SERVICIOS):
+            t = TarjetaMetrica(s, con_barra=True)
             self.servicios[s] = t
-            rejilla.addWidget(t, 0, i + 1)
-        self.por_codigo = TarjetaMetrica("Con código FoodPass")
-        self.por_documento = TarjetaMetrica("Por documento (F2)")
+            rejilla.addWidget(t, 0, i)
+        self.total = TarjetaMetrica("Total de canjes hoy", destacada=True)
+        self.modalidad = TarjetaMetrica("Modalidad")
+        self.modalidad.lbl_cifra.setStyleSheet("font-size: 18px; font-weight: 600;")
+        self.modalidad.lbl_cifra.setWordWrap(True)
         self.anulados = TarjetaMetrica("Canjes anulados")
-        rejilla.addWidget(self.por_codigo, 1, 1)
-        rejilla.addWidget(self.por_documento, 1, 2)
-        rejilla.addWidget(self.anulados, 1, 3)
+        rejilla.addWidget(self.total, 1, 0)
+        rejilla.addWidget(self.modalidad, 1, 1)
+        rejilla.addWidget(self.anulados, 1, 2)
         raiz.addLayout(rejilla)
-        raiz.addStretch()
 
-    def actualizar(self, resumen, conectado=True):
-        if not conectado or resumen is None:
+        raiz.addWidget(etiqueta("Alertas", "tituloSeccion", False))
+        self.caja_alertas = QVBoxLayout()
+        self.caja_alertas.setSpacing(8)
+        raiz.addLayout(self.caja_alertas)
+        self.sin_alertas = Aviso("Sin alertas por ahora.", "info")
+        raiz.addWidget(self.sin_alertas)
+
+        self.titulo_conflictos = etiqueta("Canjes en conflicto (modo diferido)", "tituloSeccion", False)
+        raiz.addWidget(self.titulo_conflictos)
+        self.tabla_conflictos = QTableWidget(0, 5)
+        self.tabla_conflictos.setHorizontalHeaderLabels(["Hora", "Documento", "Nombre", "Servicio", "Motivo"])
+        self.tabla_conflictos.verticalHeader().setVisible(False)
+        self.tabla_conflictos.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tabla_conflictos.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tabla_conflictos.horizontalHeader().setStretchLastSection(True)
+        self.tabla_conflictos.horizontalHeader().setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.tabla_conflictos.setMaximumHeight(180)
+        raiz.addWidget(self.tabla_conflictos)
+        self.fijar_conflictos([])
+        raiz.addStretch()
+        self.actualizar(None, True)
+
+    def actualizar(self, resumen, conectado=True, conflictos=None, pendientes=0):
+        if resumen is None:
+            resumen = self._ultimo  # sin conexión: conserva las cifras
+        else:
+            self._ultimo = resumen
+        if conflictos is not None:
+            self.fijar_conflictos(conflictos)
+        if not conectado:
             self.aviso.fijar(
-                "No hay conexión con la base de datos. Las cifras pueden estar desactualizadas.",
+                "Sin conexión: las cifras son las de la última consulta. "
+                "Los canjes diferidos se suman cuando vuelva la red.",
                 "advertencia",
             )
-            return
-        self.aviso.fijar("", "advertencia")
-        self.lbl_fecha.setText(
-            f"{fecha_legible(resumen['fecha'])} · se calcula con los canjes "
-            "registrados. No se guarda."
-        )
-        self.total.fijar(resumen["total"], "canjes del día")
+        else:
+            self.aviso.fijar("", "advertencia")
+        previstas = raciones_previstas()
+        if resumen:
+            self.lbl_fecha.setText(f"{fecha_legible(resumen['fecha'])} · se actualiza solo cada 30 s · no se guarda")
+        por_servicio = (resumen or {}).get("por_servicio", {})
         for s, t in self.servicios.items():
-            t.fijar(resumen["por_servicio"][s])
-        self.por_codigo.fijar(resumen["por_modalidad"]["qr"])
-        self.por_documento.fijar(resumen["por_modalidad"]["manual"])
-        self.anulados.fijar(resumen["anulados"], "no suman en el total")
+            hechas = por_servicio.get(s, 0)
+            meta = previstas[s.lower()]
+            porcentaje = hechas * 100 / max(meta, 1)
+            detalle = f"de {meta} previstas"
+            if porcentaje >= porcentaje_alerta():
+                detalle += f" · {int(porcentaje)} %"
+            t.fijar(hechas, detalle, porcentaje)
+        if resumen:
+            o = resumen["por_origen"]
+            self.total.fijar(resumen["total"], "Aún no hay canjes hoy." if resumen["total"] == 0 else "")
+            self.modalidad.fijar(
+                f"Código {o['qr'] + o['codigo']} · Documento F2 {o['documento']} · Diferido {o['diferido']}",
+                f"Otras vías: {o['otros']}" if o.get("otros") else "",
+            )
+            self.anulados.fijar(resumen["anulados"], "no suman en el total")
+        while self.caja_alertas.count():
+            w = self.caja_alertas.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        alertas = calcular_alertas(resumen, len(self._conflictos), conectado, pendientes)
+        for tipo, texto in alertas:
+            self.caja_alertas.addWidget(Aviso(texto, tipo))
+        self.sin_alertas.setVisible(not alertas)
+
+    def fijar_conflictos(self, conflictos):
+        self._conflictos = list(conflictos)
+        self.tabla_conflictos.setRowCount(len(self._conflictos))
+        for i, c in enumerate(self._conflictos):
+            valores = (
+                c.get("fecha_canje", "")[11:16],
+                c.get("documento", ""),
+                c.get("nombre", ""),
+                c.get("tipo_canje", ""),
+                c.get("motivo_conflicto", ""),
+            )
+            for j, v in enumerate(valores):
+                self.tabla_conflictos.setItem(i, j, QTableWidgetItem(str(v)))
+        cabecera = self.tabla_conflictos.horizontalHeader()
+        for col in range(4):
+            cabecera.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        cabecera.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        hay = bool(self._conflictos)
+        self.titulo_conflictos.setVisible(hay)
+        self.tabla_conflictos.setVisible(hay)
 
 
 class DialogoReporteEntregas(QDialog):
@@ -139,7 +208,7 @@ class DialogoReporteEntregas(QDialog):
     que está en pantalla. Una sola acción principal: «Exportar a Excel».
     """
 
-    def __init__(self, parent=None, consultar=consultas_bd.reporte_entregas):
+    def __init__(self, parent=None, consultar=reportes_service.consultar_reporte):
         super().__init__(parent)
         self._consultar = consultar
         self._reporte = None
@@ -312,11 +381,14 @@ class DialogoReporteEntregas(QDialog):
         self.btn_exportar.setEnabled(bool(filas))
 
     def _error(self, error):
-        texto = (
-            str(error)
-            if isinstance(error, ValueError)
-            else "No se pudo consultar. Revisa la conexión o avisa a soporte técnico."
-        )
+        if isinstance(error, ValueError):
+            texto = str(error)
+        elif isinstance(error, SinConexionError):
+            texto = "Sin conexión con el servidor de FoodPass. El reporte necesita conexión."
+        elif isinstance(error, ApiError):
+            texto = mensaje_de(error)
+        else:
+            texto = "No se pudo consultar. Avisa a soporte técnico."
         self.aviso.fijar(texto, "error")
         self.btn_exportar.setEnabled(False)
 

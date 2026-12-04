@@ -1,188 +1,194 @@
-"""Capa de servicios para el módulo de Priorización (Canje por QR y Manual).
+"""Canje del apoyo de alimentación (RF-ES17, RF-ES21, RF-ES34 · CU-03, CU-04, CU-05).
 
-Desde C2.2-04 el canje se registra directo en MySQL (storage/canjes_bd.py)
-cuando el .env trae DB_HOST. Sin DB_HOST se usa la API o el servidor simulado,
-como antes (así siguen funcionando las pruebas y el mock).
+API-first (contrato v3.0): el canje se registra con EP-10, se anula con EP-11 y
+la búsqueda de F2 usa EP-20. Sin conexión, el canje por documento pasa al modo
+diferido (services/diferido_service.py). Esta capa no conoce Qt.
+
+El lector entrega el texto seguido de Enter. Se decide qué enviar sin consultar:
+64 caracteres hexadecimales -> token; FP- más 6 caracteres -> code. Cualquier
+otro texto es CÓDIGO NO RECONOCIDO (los FP-QR- de la web van por F2).
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from foodpass_desktop.api.cliente import cliente as cliente_por_defecto
-from foodpass_desktop.api.errores import ApiError, SinConexionError
-from foodpass_desktop.storage import bd
+from foodpass_desktop.api.errores import ApiError, SinConexionError, mensaje_de, tipo_resultado
+from foodpass_desktop.api.escritorio import api_escritorio
+from foodpass_desktop.services.servicio_por_hora import BOGOTA
 
-# Códigos que generan hoy la web y el móvil (C2.2-02). No se lee su contenido:
-# solo se reconoce el tipo y se busca completo en la base de datos.
-PATRON_CODIGO_MOVIL = re.compile(r"^FP-[0-9A-Fa-f]{6}$")  # qr_tokens.code
-PATRON_QR_WEB = re.compile(r"^FP-[A-Za-z0-9-]{10,180}$")  # canjes.codigo_qr
-PATRON_TOKEN_MOVIL = re.compile(r"^[0-9A-Fa-f]{64}$")  # qr_tokens.token
+PATRON_CODIGO = re.compile(r"^FP-[0-9A-F]{6}$", re.IGNORECASE)  # qr_tokens.code
+PATRON_TOKEN = re.compile(r"^[0-9A-Fa-f]{64}$")  # qr_tokens.token
+PATRON_DOCUMENTO = re.compile(r"^\d{5,15}$")
+
+SERVICIOS_VALIDOS = ("Desayuno", "Almuerzo", "Refrigerio")
+MOTIVO_POR_DEFECTO = "Sin celular"
+MOTIVOS_CANJE_MANUAL = (
+    MOTIVO_POR_DEFECTO,
+    "Sin batería",
+    "QR ilegible o pantalla dañada",
+    "Falla del lector",
+    "Aprendiz nuevo sin acceso a la app",
+)
+MOTIVOS_ANULACION = (
+    "La persona no corresponde",
+    "Suplantación (código de otra persona)",
+    "Servicio equivocado",
+)
+MAX_SUGERENCIAS = 8
 
 
 def interpretar_codigo(texto: str):
-    """Devuelve (tipo, código) o None si no es un código de FoodPass."""
+    """Devuelve ("token" | "code", valor) o None si no es un código de la API."""
     limpio = (texto or "").strip()
-    if PATRON_CODIGO_MOVIL.match(limpio):
-        return "movil", limpio.upper()
-    if PATRON_QR_WEB.match(limpio):
-        return "web", limpio
-    if PATRON_TOKEN_MOVIL.match(limpio):
+    if PATRON_TOKEN.match(limpio):
         return "token", limpio.lower()
+    if PATRON_CODIGO.match(limpio):
+        return "code", limpio.upper()
     return None
 
 
-SERVICIOS_VALIDOS = ("Desayuno", "Almuerzo", "Refrigerio")
-
-MOTIVOS_CANJE_MANUAL = (
-    "Carné o celular olvidado",
-    "Sin batería en el celular",
-    "QR ilegible o pantalla dañada",
-    "Falla en el lector QR",
-    "Aprendiz nuevo sin acceso a la app",
-)
+def documento_valido(texto: str) -> bool:
+    return bool(PATRON_DOCUMENTO.match((texto or "").strip()))
 
 
 @dataclass
 class ResultadoCanje:
-    """Estructura normalizada que consume la interfaz gráfica."""
+    """Lo que consume la tarjeta de resultado.
 
-    tipo: str  # 'entregado' | 'ya_recibio' | 'no_beneficiario' | 'no_reconocido' | 'error_conexion'
-    datos: dict[str, Any]
+    tipo: entregado | entregado_diferido | ya_recibio | no_beneficiario |
+    inactivo | sin_cuenta | codigo_usado | codigo_vencido | no_reconocido |
+    sin_conexion | sin_permiso | error
+    """
+
+    tipo: str
+    datos: dict[str, Any] = field(default_factory=dict)
+    conexion_perdida: bool = False
 
 
 class CanjeService:
-    """Servicio aislado para validar y registrar entregas de alimentación."""
+    def __init__(self, api=None, diferido=None):
+        self._api = api or api_escritorio
+        if diferido is None:
+            from foodpass_desktop.services.diferido_service import DiferidoService
 
-    def __init__(self, api_client=None, repositorio=None):
-        self._api = api_client or cliente_por_defecto
-        if repositorio is None and api_client is None and bd.configurada():
-            from foodpass_desktop.storage.canjes_bd import CanjesBD
+            diferido = DiferidoService(api=self._api)
+        self.diferido = diferido
+        self.en_linea = True  # lo cambia la ventana principal (indicador de conexión)
 
-            repositorio = CanjesBD()
-        self._repo = repositorio
-
-    @property
-    def usa_base_de_datos(self) -> bool:
-        return self._repo is not None
-
-    def es_codigo_valido(self, texto: str) -> bool:
-        """Revisión rápida antes de lanzar el hilo (no consulta nada)."""
-        if self._repo is not None:
-            return interpretar_codigo(texto) is not None
-        return self.validar_contenido_qr(texto)[0]
-
-    def anular(self, canje_id, registrado_en, motivo=None):
-        """RF-ES34: anula un canje registrado en este equipo hace ≤ 2 min.
-        El motivo queda en `detalle` del canje."""
-        from foodpass_desktop.storage.consultas_bd import anular_canje
-
-        return anular_canje(canje_id, registrado_en, motivo)
-
-    @staticmethod
-    def validar_contenido_qr(contenido: str) -> tuple[bool, str]:
-        """Valida que el QR tenga únicamente entre 1 y 10 dígitos numéricos."""
-        limpio = (contenido or "").strip()
-        if not limpio.isdigit() or not (1 <= len(limpio) <= 10):
-            return False, ""
-        return True, limpio
-
-    @staticmethod
-    def validar_documento(documento: str) -> tuple[bool, str]:
-        """Valida que el documento ingresado manualmente sean dígitos válidos (5 a 15)."""
-        limpio = (documento or "").strip()
-        if not limpio.isdigit() or not (5 <= len(limpio) <= 15):
-            return False, ""
-        return True, limpio
-
-    def registrar_canje_qr(self, servicio: str, contenido_qr: str) -> ResultadoCanje:
-        """Valida localmente el QR y solicita el registro de canje a la API."""
-        if servicio not in SERVICIOS_VALIDOS:
-            raise ValueError("Debe seleccionar un servicio antes de escanear.")
-
-        if self._repo is not None:
-            codigo = interpretar_codigo(contenido_qr)
-            if codigo is None:
-                return ResultadoCanje(tipo="no_reconocido", datos={})
-            tipo, datos = self._repo.canjear_codigo(servicio, *codigo)
-            return ResultadoCanje(tipo=tipo, datos=datos)
-
-        es_valido, usuario_id = self.validar_contenido_qr(contenido_qr)
-        if not es_valido:
-            return ResultadoCanje(tipo="no_reconocido", datos={})
-
-        payload = {
-            "usuario_id": int(usuario_id),
-            "servicio": servicio,
-            "modalidad": "qr",
-        }
-        return self._enviar_canje(payload)
-
-    def registrar_canje_manual(
-        self, servicio: str, documento: str, motivo: str
-    ) -> ResultadoCanje:
-        """Valida el documento y motivo, y solicita el canje manual a la API."""
-        if servicio not in SERVICIOS_VALIDOS:
-            raise ValueError("Debe seleccionar un servicio antes de registrar.")
-
-        es_valido, doc_limpio = self.validar_documento(documento)
-        if not es_valido:
-            return ResultadoCanje(tipo="no_reconocido", datos={})
-
-        motivo_limpio = (motivo or "").strip()
-        if not motivo_limpio:
-            raise ValueError("Debe seleccionar un motivo para el canje manual.")
-
-        if self._repo is not None:
-            tipo, datos = self._repo.canjear_documento(
-                servicio, doc_limpio, motivo_limpio
-            )
-            return ResultadoCanje(tipo=tipo, datos=datos)
-
-        payload = {
-            "documento": doc_limpio,
-            "servicio": servicio,
-            "modalidad": "manual",
-            "motivo": motivo_limpio,
-        }
-        return self._enviar_canje(payload)
-
-    def _enviar_canje(self, payload: dict[str, Any]) -> ResultadoCanje:
-        """Ejecuta la llamada HTTP contra la API (mock o real) y traduce la respuesta."""
+    # --- canje con código (lector o digitado) -------------------------------------
+    def registrar_codigo(self, servicio: str, texto: str) -> ResultadoCanje:
+        self._validar_servicio(servicio)
+        codigo = interpretar_codigo(texto)
+        if codigo is None:
+            return ResultadoCanje("no_reconocido", {"mensaje": "No es un código de FoodPass. Si es de la web, usa F2 con el documento."})
+        if not self.en_linea:
+            return ResultadoCanje("sin_conexion", {"mensaje": "Sin conexión: usa F2 con el documento."})
+        clave, valor = codigo
         try:
-            respuesta = self._api.post("/canjes", json=payload)
-            canje = respuesta.get("canje", respuesta)
-            return ResultadoCanje(
-                tipo="entregado",
-                datos={
-                    "nombre": canje.get("nombre", "Aprendiz"),
-                    "documento": canje.get("documento", ""),
-                    "programa": canje.get("programa", ""),
-                    "foto_url": canje.get("foto_url"),
-                    "servicio": canje.get("servicio", payload["servicio"]),
-                    "hora": canje.get("hora", ""),
-                    "modalidad": canje.get("modalidad", payload["modalidad"]),
-                },
-            )
-        except ApiError as err:
-            if err.status == 409 or err.codigo == "YA_RECIBIO_HOY":
-                info = err.datos or {}
-                return ResultadoCanje(
-                    tipo="ya_recibio",
-                    datos={
-                        "nombre": info.get("nombre", "Aprendiz"),
-                        "documento": info.get("documento", ""),
-                        "servicio": info.get("servicio", payload["servicio"]),
-                        "hora": info.get("hora", "más temprano"),
-                    },
-                )
-            if err.status == 404 or err.codigo == "NO_BENEFICIARIO":
-                return ResultadoCanje(tipo="no_beneficiario", datos={})
-            if err.status == 422 or err.codigo == "CODIGO_NO_RECONOCIDO":
-                return ResultadoCanje(tipo="no_reconocido", datos={})
-            raise
+            data = self._api.registrar_canje(servicio, **{clave: valor})
+        except ApiError as e:
+            return self._desde_error(e, servicio)
         except SinConexionError:
             return ResultadoCanje(
-                tipo="error_conexion",
-                datos={"mensaje": "Sin conexión con el servidor de FoodPass."},
+                "sin_conexion", {"mensaje": "Sin conexión: usa F2 con el documento."}, conexion_perdida=True
             )
+        return self._exito(data, servicio)
+
+    # --- canje por documento (F2) ----------------------------------------------------
+    def registrar_documento(self, servicio: str, documento: str, motivo: str = MOTIVO_POR_DEFECTO) -> ResultadoCanje:
+        self._validar_servicio(servicio)
+        documento = (documento or "").strip()
+        if not documento_valido(documento):
+            return ResultadoCanje("no_reconocido", {"mensaje": "Escribe un documento válido (5 a 15 dígitos)."})
+        motivo = (motivo or "").strip() or MOTIVO_POR_DEFECTO
+        if not self.en_linea:
+            return self._diferido(servicio, documento, motivo)
+        try:
+            data = self._api.registrar_canje(servicio, documento=documento, motivo=motivo)
+        except ApiError as e:
+            return self._desde_error(e, servicio)
+        except SinConexionError:
+            resultado = self._diferido(servicio, documento, motivo)
+            resultado.conexion_perdida = True
+            return resultado
+        return self._exito(data, servicio)
+
+    def _diferido(self, servicio, documento, motivo):
+        tipo, datos = self.diferido.registrar(servicio, documento, f"Sin conexión · {motivo}")
+        return ResultadoCanje(tipo, datos)
+
+    # --- búsqueda de F2 (EP-20 o lista local) -----------------------------------------
+    def buscar_documento(self, prefijo: str):
+        """Hasta 8 coincidencias: [{documento, nombre, activo, tiene_cuenta, ficha}].
+
+        Devuelve (items, conexion_perdida).
+        """
+        prefijo = (prefijo or "").strip()
+        if len(prefijo) < 4 or not prefijo.isdigit():
+            return [], False
+        if self.en_linea:
+            try:
+                data = self._api.beneficiarios(q=prefijo, estado="todos", limite=MAX_SUGERENCIAS)
+                return data.get("items", [])[:MAX_SUGERENCIAS], False
+            except SinConexionError:
+                return self.diferido.buscar(prefijo, MAX_SUGERENCIAS), True
+            except ApiError:
+                return self.diferido.buscar(prefijo, MAX_SUGERENCIAS), False
+        return self.diferido.buscar(prefijo, MAX_SUGERENCIAS), False
+
+    # --- anulación (EP-11 o cola local) ----------------------------------------------
+    def anular(self, canje: dict, motivo: str):
+        """canje: el último canje de la tarjeta. Devuelve (ok, mensaje)."""
+        motivo = (motivo or "").strip() or MOTIVOS_ANULACION[0]
+        if canje.get("id_local"):
+            if self.diferido.anular(canje["id_local"]):
+                return True, "Canje diferido anulado. El aprendiz puede reclamar de nuevo hoy."
+            return False, "Ya no se puede anular: pasaron 2 minutos."
+        try:
+            self._api.anular_canje(canje["canje_id"], motivo)
+        except ApiError as e:
+            return False, mensaje_de(e)
+        except SinConexionError:
+            return False, "Sin conexión: no se pudo anular. Informa el caso al coordinador."
+        self.diferido.quitar_canje_en_linea(canje.get("documento"))
+        return True, "El aprendiz puede reclamar de nuevo hoy."
+
+    # --- interno ------------------------------------------------------------------------
+    @staticmethod
+    def _validar_servicio(servicio):
+        if servicio not in SERVICIOS_VALIDOS:
+            raise ValueError("Elige el servicio con F5, F6 o F7.")
+
+    def _exito(self, data, servicio):
+        aprendiz = data.get("aprendiz") or {}
+        hora = str(data.get("fecha_canje") or "")[11:16]
+        tipo_canje = data.get("tipo_canje") or servicio
+        datos = {
+            "canje_id": data.get("canje_id"),
+            "nombre": aprendiz.get("nombre") or "Aprendiz",
+            "documento": aprendiz.get("documento") or "",
+            "ficha": aprendiz.get("ficha"),
+            "servicio": tipo_canje,
+            "hora": hora,
+            "origen": data.get("origen"),
+            "registrado_en": datetime.now(BOGOTA),
+        }
+        self.diferido.anotar_canje_en_linea(datos["documento"], tipo_canje, hora)
+        return ResultadoCanje("entregado", datos)
+
+    @staticmethod
+    def _desde_error(error: ApiError, servicio):
+        info = error.datos or {}
+        datos = {
+            "nombre": info.get("nombre") or "",
+            "documento": info.get("documento") or "",
+            "servicio": info.get("tipo_canje"),
+            "hora": info.get("hora"),
+            "codigo": error.codigo,
+        }
+        tipo = tipo_resultado(error.codigo)
+        if tipo == "error":
+            datos["mensaje"] = mensaje_de(error, "No se registró. Inténtalo de nuevo o avisa a soporte técnico.")
+        return ResultadoCanje(tipo, datos)

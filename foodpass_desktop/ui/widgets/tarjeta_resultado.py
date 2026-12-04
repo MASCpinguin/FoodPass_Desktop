@@ -1,13 +1,16 @@
-"""Tarjeta de resultado de la ventanilla (Estación 1 · Manual de diseño v2.2, sección 7).
+"""Tarjeta de resultado de la Ventanilla (UX-06 · Manual de diseño v3.0).
 
-Cada estado se comunica con color de borde, icono, título en mayúsculas y un
-detalle en lenguaje claro (RF-ES20, RNF-ES11). El avatar es de 200 × 200 px;
-la base no guarda fotos, así que muestra «Sin foto».
+Color completo por resultado (verde, rojo, ámbar, gris), icono, título en
+mayúsculas, el servicio en letra grande cuando el canje se registra, nombre y
+documento para el cotejo. El resultado queda hasta la siguiente lectura: no
+hay que cerrar nada. El botón «Anular» vive dentro de la tarjeta (UX-07).
 """
 
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
+
+from foodpass_desktop.ui.widgets.componentes import BotonDestructivo
 
 
 def _refrescar_estilo(widget):
@@ -16,32 +19,54 @@ def _refrescar_estilo(widget):
     widget.update()
 
 
+# estado -> (tono, icono, título)
 ESTADOS = {
-    "reposo": ("◎", "LISTO PARA ESCANEAR"),
-    # Espacios que no se parten: si el título no cabe, baja «ALMUERZO OK» completo.
-    "entregado": ("✓", "VALIDADO\u00a0— {servicio}\u00a0OK"),
-    "ya_recibio": ("✕", "YA RECIBIÓ HOY"),
-    "no_beneficiario": ("✕", "NO ES BENEFICIARIO"),
-    "no_reconocido": ("✕", "CÓDIGO NO RECONOCIDO"),
-    "error_conexion": ("!", "NO SE REGISTRÓ"),
-    "anulado": ("↺", "CANJE ANULADO"),
+    "reposo": ("reposo", "◎", "LISTO PARA ESCANEAR"),
+    "entregado": ("verde", "✓", "VALIDADO"),
+    "entregado_diferido": ("verde", "✓", "VALIDADO · DIFERIDO"),
+    "ya_recibio": ("rojo", "✕", "YA RECIBIÓ HOY"),
+    "no_beneficiario": ("rojo", "✕", "NO ESTÁ EN LA BASE"),
+    "inactivo": ("rojo", "✕", "BENEFICIARIO INACTIVO"),
+    "sin_permiso": ("rojo", "✕", "SIN PERMISO"),
+    "sin_cuenta": ("ambar", "!", "ES BENEFICIARIO PERO NO TIENE CUENTA"),
+    "codigo_usado": ("ambar", "!", "CÓDIGO NO RECONOCIDO"),
+    "codigo_vencido": ("ambar", "!", "CÓDIGO NO RECONOCIDO"),
+    "no_reconocido": ("ambar", "!", "CÓDIGO NO RECONOCIDO"),
+    "repetido": ("ambar", "!", "ESTE CÓDIGO SE ACABA DE LEER"),
+    "sin_conexion": ("ambar", "!", "SIN CONEXIÓN"),
+    "error": ("ambar", "!", "NO SE REGISTRÓ"),
+    "anulado": ("gris", "↺", "CANJE ANULADO"),
 }
 
+DETALLES = {
+    "reposo": "El campo siempre tiene el foco: solo escanea. Sin código, F2 y el documento.",
+    "entregado": "Compara nombre y documento con la persona.",
+    "entregado_diferido": "Sin conexión: se enviará solo cuando vuelva la red. Compara nombre y documento.",
+    "no_beneficiario": "No está en la lista de beneficiarios. Si cree que es un error, remítalo a Bienestar al Aprendiz.",
+    "inactivo": "Está en la lista, pero inactivo. No entregue; remítalo a Bienestar al Aprendiz.",
+    "sin_permiso": "Esta cuenta no tiene acceso al escritorio.",
+    "sin_cuenta": "Tiene derecho, pero no se ha registrado en FoodPass. Pídale que cree su cuenta.",
+    "codigo_usado": "Ya fue usado o reemplazado. Pida el último código o use F2 con el documento.",
+    "codigo_vencido": "Venció (es de otro día). Pida el código de hoy o use F2 con el documento.",
+    "no_reconocido": "No es un código de FoodPass. Pida el código correcto o use F2 con el documento.",
+    "repetido": "Es la misma lectura de hace unos segundos. Siga con el siguiente aprendiz.",
+    "sin_conexion": "Los códigos no se pueden validar sin conexión. Usa F2 con el documento.",
+    "error": "No se registró. Inténtalo de nuevo o avisa a soporte técnico.",
+    "anulado": "El aprendiz verdadero puede reclamar hoy.",
+}
 
-def titulo_codigo_rechazado(mensaje):
-    """Título según el motivo, para que no diga «no reconocido» si el código
-    sí es de FoodPass pero ya se usó o venció."""
-    texto = (mensaje or "").lower()
-    if "usado" in texto or "reemplazado" in texto:
-        return "CÓDIGO YA USADO"
-    if "venció" in texto or "vencido" in texto:
-        return "CÓDIGO VENCIDO"
-    if "no encontrado" in texto:
-        return "CÓDIGO NO ENCONTRADO"
-    return "CÓDIGO NO RECONOCIDO"
+CON_PERSONA = ("entregado", "entregado_diferido", "ya_recibio", "inactivo", "sin_cuenta", "anulado")
+MODALIDAD = {"qr": "QR", "codigo": "Código", "documento": "Documento"}
+
+
+def tono_de(estado):
+    return ESTADOS.get(estado, ESTADOS["error"])[0]
 
 
 class TarjetaResultado(QFrame):
+    TAMANOS_NOMBRE = (32, 28, 24, 20)  # px, del más grande al más pequeño
+    ANCHO_COMPACTO = 580  # por debajo (ventana de 1200 px) se usa el modo compacto
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("tarjetaResultado")
@@ -53,6 +78,10 @@ class TarjetaResultado(QFrame):
     @property
     def estado(self):
         return self._estado
+
+    @property
+    def tono(self):
+        return tono_de(self._estado)
 
     def setup_ui(self):
         raiz = QHBoxLayout(self)
@@ -75,7 +104,7 @@ class TarjetaResultado(QFrame):
         raiz.addWidget(self.recuadro_foto, 0, Qt.AlignmentFlag.AlignVCenter)
 
         col = QVBoxLayout()
-        col.setSpacing(10)
+        col.setSpacing(8)
         col.addStretch()
         fila = QHBoxLayout()
         fila.setSpacing(10)
@@ -84,17 +113,18 @@ class TarjetaResultado(QFrame):
         self.lbl_estado_titulo = QLabel("")
         self.lbl_estado_titulo.setObjectName("lblEstadoTitulo")
         self.lbl_estado_titulo.setWordWrap(True)
-        fila.addWidget(self.lbl_estado_icono)
+        fila.addWidget(self.lbl_estado_icono, 0, Qt.AlignmentFlag.AlignTop)
         fila.addWidget(self.lbl_estado_titulo, 1)
         col.addLayout(fila)
+
+        self.lbl_servicio = QLabel("")
+        self.lbl_servicio.setObjectName("lblServicioGrande")
+        col.addWidget(self.lbl_servicio)
 
         self.lbl_nombre = QLabel("")
         self.lbl_nombre.setObjectName("lblNombreAprendiz")
         self.lbl_nombre.setWordWrap(True)
         self._tamano_nombre = self.TAMANOS_NOMBRE[0]
-        self.lbl_nombre.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
         col.addWidget(self.lbl_nombre)
 
         self.lbl_documento = QLabel("")
@@ -111,25 +141,29 @@ class TarjetaResultado(QFrame):
         self.lbl_detalles.setObjectName("lblDetallesAprendiz")
         self.lbl_detalles.setWordWrap(True)
         col.addWidget(self.lbl_detalles)
+
+        fila_anular = QHBoxLayout()
+        self.btn_anular = BotonDestructivo("Anular (no corresponde)")
+        self.btn_anular.setObjectName("btnAnularCanje")
+        self.btn_anular.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_anular.setVisible(False)
+        fila_anular.addWidget(self.btn_anular)
+        fila_anular.addStretch()
+        col.addLayout(fila_anular)
         col.addStretch()
         raiz.addLayout(col, 1)
 
-    TAMANOS_NOMBRE = (32, 28, 24, 20)  # px, del más grande al más pequeño
-    ANCHO_COMPACTO = 580  # por debajo (ventana de 1200 px) se usa el modo compacto
-
+    # --- tamaño del nombre ----------------------------------------------------------
     def _medir(self, texto, ancho, px):
         fuente = QFont(self.lbl_nombre.font())
         fuente.setPixelSize(px)
         medidas = QFontMetrics(fuente)
-        alto = medidas.boundingRect(
-            QRect(0, 0, ancho, 10_000), Qt.TextFlag.TextWordWrap, texto
-        ).height()
+        alto = medidas.boundingRect(QRect(0, 0, ancho, 10_000), Qt.TextFlag.TextWordWrap, texto).height()
         return alto, round(alto / medidas.lineSpacing())
 
     def _ajustar_nombre(self):
-        """El nombre usa 32 px. Si no cabe en una línea baja hasta 24 px; si
-        aun así no cabe, usa dos líneas desde 28 px hasta 20 px. Así un nombre
-        largo nunca se monta sobre el documento, ni con la ventana pequeña."""
+        """32 px; si no cabe en una línea baja hasta 24 px; si aun así no cabe,
+        dos líneas desde 28 px hasta 20 px."""
         self.lbl_nombre.ensurePolished()
         texto = self.lbl_nombre.text()
         ancho = self.lbl_nombre.width() if self.lbl_nombre.width() > 120 else 300
@@ -156,8 +190,6 @@ class TarjetaResultado(QFrame):
         self._ajustar_nombre()
 
     def _fijar_modo_compacto(self, compacto):
-        """Ventana pequeña (1200 × 700): avatar de 150 px, márgenes y título
-        más pequeños, para que el nombre y el documento quepan sin montarse."""
         if getattr(self, "_compacto", None) == compacto:
             return
         self._compacto = compacto
@@ -173,90 +205,61 @@ class TarjetaResultado(QFrame):
             self.layout().setSpacing(32)
             self.lbl_estado_titulo.setStyleSheet("")
 
-    def _aplicar_estado(self, estado, **formato):
+    # --- estados --------------------------------------------------------------------
+    def _aplicar_estado(self, estado):
+        estado = estado if estado in ESTADOS else "error"
         self._estado = estado
-        icono, titulo = ESTADOS[estado]
-        for w in (self, self.lbl_estado_icono, self.lbl_estado_titulo, self.lbl_nombre):
+        tono, icono, titulo = ESTADOS[estado]
+        for w in (self, self.lbl_estado_icono, self.lbl_estado_titulo, self.lbl_nombre, self.lbl_servicio):
             w.setProperty("estado", estado)
+            w.setProperty("tono", tono)
             _refrescar_estilo(w)
         self.lbl_estado_icono.setText(icono)
-        self.lbl_estado_titulo.setText(titulo.format(**formato))
+        self.lbl_estado_titulo.setText(titulo)
 
     def mostrar_resultado(self, tipo: str, datos: dict | None = None):
         datos = datos or {}
+        self._aplicar_estado(tipo)
+        estado = self._estado
+        nombre = datos.get("nombre") or ""
+        documento = datos.get("documento") or ""
+        servicio = datos.get("servicio") or ""
+
+        self.recuadro_foto.setVisible(estado in CON_PERSONA)
+        self.lbl_servicio.setVisible(estado in ("entregado", "entregado_diferido") and bool(servicio))
+        self.lbl_servicio.setText(servicio.upper())
+        self.lbl_nombre.setVisible(estado in CON_PERSONA and bool(nombre))
+        self.lbl_nombre.setText(nombre)
+        self.lbl_documento.setVisible(bool(documento))
+        self.lbl_documento.setText(f"Documento {documento}" if documento else "")
         self.lbl_chip.setVisible(False)
-        self.lbl_documento.setVisible(False)
-        self.recuadro_foto.setVisible(tipo in ("entregado", "ya_recibio", "reposo"))
-        self.lbl_nombre.setVisible(True)
-        nombre = datos.get("nombre", "")
-        documento = datos.get("documento", "")
 
-        if tipo == "entregado":
-            servicio = datos.get("servicio", "")
-            self._aplicar_estado("entregado", servicio=servicio.upper())
-            self.lbl_nombre.setText(nombre or "Aprendiz")
-            self._mostrar_documento(documento)
-            manual = " · Manual" if datos.get("modalidad") == "manual" else ""
-            self.lbl_chip.setText(
-                f"{servicio} · {datos.get('hora', '')}{manual}".strip(" ·")
-            )
-            self.lbl_chip.setVisible(True)
-            self.lbl_detalles.setText("Compara nombre y documento con la persona.")
-        elif tipo == "ya_recibio":
-            self._aplicar_estado("ya_recibio")
-            self.lbl_nombre.setText(nombre or "Aprendiz")
-            self._mostrar_documento(documento)
-            servicio = (datos.get("servicio") or "un servicio").lower()
-            hora = datos.get("hora", "")
-            texto = f"Recibió {servicio}" + (f" a las {hora}" if hora else "")
-            self.lbl_detalles.setText(texto + ". Solo un servicio al día.")
-        elif tipo == "no_beneficiario":
-            self._aplicar_estado("no_beneficiario")
-            # Sin persona que mostrar: el título y el detalle lo dicen todo.
-            self.lbl_nombre.setVisible(False)
-            self.lbl_detalles.setText(
-                datos.get(
-                    "mensaje",
-                    "El aprendiz no está en la lista de beneficiarios activos.",
-                )
-            )
-        elif tipo == "no_reconocido":
-            self._aplicar_estado("no_reconocido")
-            mensaje = datos.get("mensaje", "No es un código de FoodPass.")
-            self.lbl_estado_titulo.setText(titulo_codigo_rechazado(mensaje))
-            # Sin persona que mostrar: no se deja un «—» gigante.
-            self.lbl_nombre.setVisible(False)
-            self.lbl_detalles.setText(mensaje)
-        elif tipo == "anulado":
-            self._aplicar_estado("anulado")
-            self.lbl_nombre.setText(nombre or "Canje anulado")
-            self.lbl_detalles.setText(
-                datos.get("mensaje", "El aprendiz puede reclamar de nuevo hoy.")
-            )
-        else:  # error_conexion
-            self._aplicar_estado("error_conexion")
-            self.lbl_nombre.setText(datos.get("accion", "Vuelve a escanear"))
-            self.lbl_detalles.setText(
-                datos.get(
-                    "mensaje",
-                    "No hay conexión con la base de datos. Avisa a soporte técnico.",
-                )
-            )
+        detalle = datos.get("mensaje") or DETALLES.get(estado, "")
+        if estado in ("entregado", "entregado_diferido"):
+            partes = []
+            if datos.get("ficha"):
+                partes.append(f"Ficha {datos['ficha']}")
+            if datos.get("hora"):
+                partes.append(datos["hora"])
+            partes.append("Diferido" if estado == "entregado_diferido" else MODALIDAD.get(datos.get("origen"), ""))
+            self.lbl_chip.setText(" · ".join(p for p in partes if p))
+            self.lbl_chip.setVisible(bool(self.lbl_chip.text()))
+            detalle = DETALLES[estado]
+        elif estado == "ya_recibio":
+            recibido = (datos.get("servicio") or "un servicio").lower()
+            hora = datos.get("hora")
+            detalle = f"Recibió {recibido}" + (f" a las {hora}" if hora else "") + ". Solo un servicio al día: no entregue."
+        self.lbl_detalles.setText(detalle)
         self._ajustar_nombre()
-
-    def _mostrar_documento(self, documento):
-        if documento:
-            self.lbl_documento.setText(f"Documento {documento}")
-            self.lbl_documento.setVisible(True)
 
     def limpiar(self):
         self._aplicar_estado("reposo")
         self.recuadro_foto.setVisible(True)
+        self.lbl_servicio.setVisible(False)
         self.lbl_nombre.setVisible(True)
         self.lbl_nombre.setText("Esperando código")
         self.lbl_documento.setVisible(False)
         self.lbl_chip.setVisible(False)
-        self.lbl_detalles.setText(
-            "Elige el servicio y escanea, o usa F2 para buscar por documento."
-        )
+        self.btn_anular.setVisible(False)
+        self.lbl_detalles.setText(DETALLES["reposo"])
         self._ajustar_nombre()

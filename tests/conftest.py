@@ -8,10 +8,14 @@
 """
 
 import os
+import tempfile
 
 import pytest
 
 os.environ["FOODPASS_SIN_ENV"] = "1"
+# Archivos del modo diferido y sonidos en una carpeta temporal, sin pitidos
+os.environ["FOODPASS_DATOS"] = tempfile.mkdtemp(prefix="foodpass_pruebas_")
+os.environ["SONIDOS"] = "no"
 
 
 def _limpiar_ventanas_qt():

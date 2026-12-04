@@ -6,7 +6,7 @@ credenciales y las ventanas) y escribe el resultado en `prueba_humo.txt`
 junto al ejecutable. Termina con código 0 si todo lo obligatorio está bien.
 
 Sirve para comprobar el .exe en un equipo sin Python y en el CI de Windows.
-La conexión a la base y a la API se informa, pero no hace fallar la prueba
+La conexión a la API se informa, pero no hace fallar la prueba
 (depende de la red del equipo, no del ejecutable).
 """
 
@@ -74,7 +74,7 @@ def ejecutar(app, recursos):
         )
         login.show()
         principal = VentanaPrincipal(
-            operador={"nombre": "Prueba"}, usar_bd=False, api=_SinRed()
+            operador={"nombre": "Prueba"}, conectar=False, api=_SinRed()
         )
         principal.show()
         app.processEvents()
@@ -97,13 +97,7 @@ def ejecutar(app, recursos):
     revisar("almacen_credenciales", almacen)
 
     # Informativas: dependen de la red y del .env del equipo.
-    try:
-        from foodpass_desktop.storage import bd
-
-        resultado["env"] = (carpeta_aplicacion() / ".env").exists()
-        resultado["base_datos"] = bd.probar() if bd.configurada() else "sin DB_HOST"
-    except Exception as e:  # noqa: BLE001
-        resultado["base_datos"] = f"ERROR: {e!r}"
+    resultado["env"] = (carpeta_aplicacion() / ".env").exists()
     try:
         from foodpass_desktop.api.cliente import cliente
 

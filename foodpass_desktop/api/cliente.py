@@ -1,4 +1,9 @@
-"""Cliente único de la API. Nadie más debe usar `requests` directamente."""
+"""Cliente único de la API. Nadie más debe usar `requests` directamente.
+
+Arquitectura API-first (contrato de integración v3.0): el escritorio no tiene
+credenciales de la base de datos; todo pasa por aquí. Errores en el formato
+{"success": false, "code", "message", "data"} -> ApiError(codigo, mensaje, datos).
+"""
 
 import os
 
@@ -102,10 +107,14 @@ class ClienteApi:
             return cuerpo
 
         cuerpo = cuerpo if isinstance(cuerpo, dict) else {}
+        codigo = cuerpo.get("code") or cuerpo.get("codigo")
+        if not codigo and respuesta.status_code == 401:
+            codigo = "NO_AUTORIZADO"
+        datos = cuerpo.get("data", cuerpo.get("datos"))
         error = ApiError(
-            codigo=cuerpo.get("codigo") or f"HTTP_{respuesta.status_code}",
-            mensaje=cuerpo.get("mensaje", ""),
-            datos=cuerpo.get("datos"),
+            codigo=codigo or f"HTTP_{respuesta.status_code}",
+            mensaje=cuerpo.get("message") or cuerpo.get("mensaje", ""),
+            datos=datos if isinstance(datos, dict) else {},
             status=respuesta.status_code,
         )
         # Un 401 en /auth/login son credenciales malas, no sesión vencida.

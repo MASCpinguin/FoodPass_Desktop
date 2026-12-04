@@ -1,13 +1,19 @@
-"""Pantalla 3 · Ventanilla (Estación 1 · Verificación Alimentaria Social).
+"""Ventanilla (RF-ES33, RF-ES17, RF-ES20, RF-ES21, RF-ES34, RF-ES40 · UX-02 a UX-10).
 
-RF-ES33 (servicio con F5/F6/F7), RF-ES17 (canje por código), RF-ES20 (foco
-permanente y resultado legible), RF-ES21 (canje manual con F2), RF-ES34
-(anular en 2 min) y RF-ES24 (reporte de entregas).
+- El servicio viene preseleccionado por la hora; F5 / F6 / F7 lo cambian.
+- El campo de lectura siempre tiene el foco. Enter registra; no hay que confirmar.
+- F2 cambia el mismo campo a «Documento» con sugerencias desde 4 dígitos.
+  Enter registra solo si hay una coincidencia; con varias, flechas y Enter.
+  Esc cancela y vuelve a «Código».
+- La tarjeta queda hasta la siguiente lectura. «Anular» vive en la tarjeta del
+  último canje durante 2 minutos.
+- Una misma lectura repetida en menos de 1,5 s no se envía a la API.
 """
 
+import time
 from datetime import datetime
 
-from PySide6.QtCore import QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRegularExpression, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QRegularExpressionValidator, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +23,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -25,114 +33,57 @@ from PySide6.QtWidgets import (
 )
 
 from foodpass_desktop.api.trabajador import ejecutar_en_segundo_plano
+from foodpass_desktop.core import sonidos
 from foodpass_desktop.core.config import raciones_previstas
 from foodpass_desktop.services.canje_service import (
+    MOTIVO_POR_DEFECTO,
+    MOTIVOS_ANULACION,
     MOTIVOS_CANJE_MANUAL,
     CanjeService,
     ResultadoCanje,
+    documento_valido,
 )
 from foodpass_desktop.ui.widgets import (
     Badge,
     BotonDestructivo,
     BotonNeutro,
-    BotonPrincipal,
-    BotonSecundario,
     TarjetaMetrica,
     etiqueta,
     refrescar_estilo,
 )
-from foodpass_desktop.ui.widgets.tarjeta_resultado import TarjetaResultado
-
-MOTIVOS_ANULACION = (
-    "La persona no corresponde",
-    "Suplantación (código de otra persona)",
-    "Servicio equivocado",
+from foodpass_desktop.ui.widgets.tarjeta_resultado import TarjetaResultado, tono_de
+from foodpass_desktop.services.servicio_por_hora import (
+    ahora_bogota,
+    franja_activa,
+    servicio_por_hora,
+    tecla_de,
 )
+
 SEGUNDOS_ANULACION = 120
-MAX_LECTURAS = 100  # se revisan con la rueda del mouse
+SEGUNDOS_DOBLE_LECTURA = 1.5
+MAX_LECTURAS = 100
+MIN_DIGITOS_BUSQUEDA = 4
+ESPERA_BUSQUEDA_MS = 150
 _ESCALA_HORA = "%I:%M %p"
 
-
-def _motivo_corto(tipo, datos):
-    """Motivo breve para «Últimas lecturas» cuando no hay nombre que mostrar."""
-    if tipo == "no_beneficiario":
-        return "No es beneficiario"
-    mensaje = (datos.get("mensaje") or "").lower()
-    if "no encontrado" in mensaje:
-        return "Código no encontrado"
-    if "usado" in mensaje or "reemplazado" in mensaje:
-        return "Código ya usado"
-    if "venció" in mensaje:
-        return "Código vencido"
-    return "Código no reconocido"
-
-
-class DialogoCanjeManual(QDialog):
-    """Barra de contingencia por documento (F2 · RF-ES21)."""
-
-    def __init__(self, servicio: str, parent=None):
-        super().__init__(parent)
-        self.servicio = servicio
-        self.setObjectName("dialogoCanjeManual")
-        self.setWindowTitle("Canje por documento")
-        self.setModal(True)
-        self.setFixedWidth(460)
-        caja = QVBoxLayout(self)
-        caja.setContentsMargins(28, 28, 28, 28)
-        caja.setSpacing(12)
-        caja.addWidget(etiqueta("Canje por documento", "tituloDialogoManual"))
-        caja.addWidget(
-            etiqueta(
-                f"Servicio: {servicio}. Busca al aprendiz por su número de documento.",
-                "textoSecundario",
-            )
-        )
-        caja.addWidget(etiqueta("Número de documento", "etiquetaCampoManual"))
-        self.input_documento = QLineEdit()
-        self.input_documento.setObjectName("inputDocumentoManual")
-        self.input_documento.setPlaceholderText("Ej. 1001001100")
-        self.input_documento.setMaxLength(15)
-        self.input_documento.setValidator(
-            QRegularExpressionValidator(QRegularExpression(r"\d{0,15}"), self)
-        )
-        self.input_documento.returnPressed.connect(self.intentar_confirmar)
-        caja.addWidget(self.input_documento)
-        caja.addWidget(etiqueta("Motivo", "etiquetaCampoManual"))
-        self.combo_motivo = QComboBox()
-        self.combo_motivo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
-        )
-        self.combo_motivo.setMinimumWidth(170)
-        self.combo_motivo.setObjectName("comboMotivoManual")
-        self.combo_motivo.addItems(MOTIVOS_CANJE_MANUAL)
-        caja.addWidget(self.combo_motivo)
-        self.lbl_error = etiqueta("", "errorDialogo")
-        self.lbl_error.setVisible(False)
-        caja.addWidget(self.lbl_error)
-        fila = QHBoxLayout()
-        fila.addStretch()
-        self.btn_cancelar = BotonNeutro("Cancelar (Esc)")
-        self.btn_cancelar.setObjectName("btnCancelarManual")
-        self.btn_cancelar.clicked.connect(self.reject)
-        self.btn_confirmar = BotonPrincipal("Registrar (Enter)")
-        self.btn_confirmar.setObjectName("btnConfirmarManual")
-        self.btn_confirmar.clicked.connect(self.intentar_confirmar)
-        fila.addWidget(self.btn_cancelar)
-        fila.addWidget(self.btn_confirmar)
-        caja.addLayout(fila)
-        self.input_documento.setFocus()
-
-    def intentar_confirmar(self):
-        doc = self.input_documento.text().strip()
-        if not doc.isdigit() or len(doc) < 5:
-            self.lbl_error.setText("Escribe un documento válido (mínimo 5 dígitos).")
-            self.lbl_error.setVisible(True)
-            self.input_documento.setFocus()
-            return
-        self.accept()
-
-    def obtener_datos(self) -> tuple[str, str]:
-        return self.input_documento.text().strip(), self.combo_motivo.currentText()
+BADGE_POR_TONO = {
+    "verde": ("canjeado", "Canjeado"),
+    "rojo": ("error", "Rechazado"),
+    "ambar": ("ya_recibio", "Revisar"),
+    "gris": ("neutro", "Anulado"),
+}
+MOTIVO_CORTO = {
+    "no_beneficiario": "No está en la base",
+    "inactivo": "Beneficiario inactivo",
+    "sin_cuenta": "Sin cuenta en FoodPass",
+    "codigo_usado": "Código ya usado",
+    "codigo_vencido": "Código vencido",
+    "no_reconocido": "Código no reconocido",
+    "repetido": "Lectura repetida",
+    "sin_conexion": "Sin conexión",
+    "error": "No se registró",
+    "sin_permiso": "Sin permiso",
+}
 
 
 class DialogoAnular(QDialog):
@@ -170,123 +121,176 @@ class DialogoAnular(QDialog):
         caja.addLayout(fila)
 
 
+class PanelSugerencias(QFrame):
+    """Lista de coincidencias de F2, flotando bajo el campo de lectura."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("panelSugerencias")
+        caja = QVBoxLayout(self)
+        caja.setContentsMargins(0, 0, 0, 0)
+        caja.setSpacing(0)
+        self.lista = QListWidget()
+        self.lista.setObjectName("listaSugerencias")
+        self.lista.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.lista.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        caja.addWidget(self.lista)
+        self.ayuda = etiqueta("", "ayudaSugerencias")
+        caja.addWidget(self.ayuda)
+        self.hide()
+
+    def mostrar(self, items, indice, ayuda):
+        self.lista.clear()
+        for b in items:
+            if not b.get("activo", True):
+                estado = "Inactivo"
+            else:
+                estado = "Con cuenta" if b.get("tiene_cuenta") else "Sin cuenta"
+            item = QListWidgetItem(f"{b.get('nombre', '')}  ·  {b.get('documento', '')}      [{estado}]")
+            self.lista.addItem(item)
+        self.lista.setCurrentRow(indice)
+        self.lista.setFixedHeight(max(0, len(items)) * 44 + (4 if items else 0))
+        self.lista.setVisible(bool(items))
+        self.ayuda.setText(ayuda)
+        self.adjustSize()
+        self.show()
+        self.raise_()
+
+
 class VentanillaView(QWidget):
-    """Pantalla 3 · Ventanilla."""
-
     canje_registrado = Signal()
-    abrir_reporte = Signal()
+    conexion_perdida = Signal()
 
-    def __init__(self, parent=None, servicio_canje: CanjeService | None = None):
+    def __init__(self, parent=None, servicio_canje: CanjeService | None = None, reloj=ahora_bogota):
         super().__init__(parent)
         self.setObjectName("vistaVentanilla")
+        self.canje_service = servicio_canje or CanjeService()
+        self._reloj = reloj
         self.servicio_actual = None
+        self.servicio_manual = False
+        self.modo = "codigo"
         self._procesando = False
         self._dialogo_abierto = False
-        self._ultimo_canje = None  # {"canje_id", "registrado_en", "nombre"}
+        self._ultimo_canje = None
+        self._ultima_lectura = ("", 0.0)
         self._lecturas = []
         self._entrada_actual = ""
         self._contador = {"Desayuno": 0, "Almuerzo": 0, "Refrigerio": 0}
-        self.canje_service = servicio_canje or CanjeService()
+        self._sugerencias = []
+        self._indice = -1
+        self._busqueda_n = 0
+        self._busqueda_lista = True  # la última búsqueda ya respondió
+        self._enter_pendiente = False
+        self._navego = False
+        self._en_linea = True
 
-        self.timer_limpieza = QTimer(self)
-        self.timer_limpieza.setSingleShot(True)
-        self.timer_limpieza.timeout.connect(self.limpiar_tarjeta_auto)
         self.timer_anular = QTimer(self)
         self.timer_anular.setSingleShot(True)
         self.timer_anular.timeout.connect(self._vencer_anulacion)
-        # Cuenta regresiva visible en el botón «Anular» (RF-ES34: 2 minutos)
         self.timer_cuenta_anular = QTimer(self)
         self.timer_cuenta_anular.setInterval(1000)
         self.timer_cuenta_anular.timeout.connect(self._pintar_boton_anular)
+        self.timer_busqueda = QTimer(self)
+        self.timer_busqueda.setSingleShot(True)
+        self.timer_busqueda.setInterval(ESPERA_BUSQUEDA_MS)
+        self.timer_busqueda.timeout.connect(self._buscar)
+        self.timer_franja = QTimer(self)
+        self.timer_franja.setInterval(30_000)
+        self.timer_franja.timeout.connect(self.revisar_franja)
 
         self.setup_ui()
         self.registrar_atajos()
+        self.seleccionar_servicio(servicio_por_hora(self._reloj()), manual=False)
+        self.timer_franja.start()
 
-    # --- construcción ------------------------------------------------------
+    # --- construcción ------------------------------------------------------------
     def setup_ui(self):
         raiz = QVBoxLayout(self)
-        raiz.setContentsMargins(36, 30, 36, 24)
-        raiz.setSpacing(16)
+        raiz.setContentsMargins(36, 26, 36, 16)
+        raiz.setSpacing(12)
 
         encabezado = QHBoxLayout()
         col = QVBoxLayout()
         col.setSpacing(4)
         col.addWidget(etiqueta("Ventanilla", "tituloVentanilla", False))
-        col.addWidget(
-            etiqueta(
-                "Elige el servicio y escanea el código FoodPass. No hace falta confirmar.",
-                "subtituloVentanilla",
-            )
-        )
+        col.addWidget(etiqueta("Escanea el código FoodPass. No hace falta confirmar.", "subtituloVentanilla"))
         encabezado.addLayout(col, 1)
+        col_servicio = QVBoxLayout()
+        col_servicio.setSpacing(4)
         pildoras = QFrame()
         pildoras.setObjectName("contenedorPildoraServicios")
         fila_p = QHBoxLayout(pildoras)
         fila_p.setContentsMargins(4, 4, 4, 4)
         fila_p.setSpacing(4)
-        self.btn_desayuno = QPushButton("Desayuno  F5")
-        self.btn_almuerzo = QPushButton("Almuerzo  F6")
-        self.btn_refrigerio = QPushButton("Refrigerio  F7")
-        for btn, servicio in (
-            (self.btn_desayuno, "Desayuno"),
-            (self.btn_almuerzo, "Almuerzo"),
-            (self.btn_refrigerio, "Refrigerio"),
-        ):
+        self.botones_servicio = {}
+        for servicio in ("Desayuno", "Almuerzo", "Refrigerio"):
+            btn = QPushButton(f"{servicio}  {tecla_de(servicio)}")
             btn.setObjectName("btnServicioPildora")
             btn.setCheckable(True)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(
-                lambda _c=False, s=servicio: self.seleccionar_servicio(s)
-            )
+            btn.clicked.connect(lambda _c=False, s=servicio: self.seleccionar_servicio(s))
             fila_p.addWidget(btn)
-        encabezado.addWidget(pildoras, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.botones_servicio[servicio] = btn
+        self.btn_desayuno = self.botones_servicio["Desayuno"]
+        self.btn_almuerzo = self.botones_servicio["Almuerzo"]
+        self.btn_refrigerio = self.botones_servicio["Refrigerio"]
+        col_servicio.addWidget(pildoras)
+        self.lbl_origen_servicio = etiqueta("", "origenServicio", False)
+        self.lbl_origen_servicio.setAlignment(Qt.AlignmentFlag.AlignRight)
+        col_servicio.addWidget(self.lbl_origen_servicio)
+        encabezado.addLayout(col_servicio)
         raiz.addLayout(encabezado)
 
-        self.lbl_aviso_servicio = etiqueta(
-            "Elige el servicio (F5 desayuno · F6 almuerzo · F7 refrigerio) para empezar a escanear.",
-            "avisoServicio",
-        )
-        self.lbl_aviso_servicio.setProperty("activo", "false")
-        raiz.addWidget(self.lbl_aviso_servicio)
+        self.lbl_aviso_franja = etiqueta("", "avisoFranja")
+        self.lbl_aviso_franja.hide()
+        raiz.addWidget(self.lbl_aviso_franja)
 
         self.caja_lectura = QFrame()
         self.caja_lectura.setObjectName("cajaLecturaQR")
-        self.caja_lectura.setProperty("habilitado", "false")
+        self.caja_lectura.setProperty("modo", "codigo")
         fila_l = QHBoxLayout(self.caja_lectura)
         fila_l.setContentsMargins(16, 4, 8, 4)
         fila_l.setSpacing(12)
-        fila_l.addWidget(etiqueta("⛶", "iconoLectura", False))
+        self.lbl_icono_lectura = etiqueta("⛶", "iconoLectura", False)
+        fila_l.addWidget(self.lbl_icono_lectura)
+        self.lbl_modo = QLabel("Código")
+        self.lbl_modo.setObjectName("chipModoLectura")
+        self.lbl_modo.setProperty("modo", "codigo")
+        fila_l.addWidget(self.lbl_modo)
         self.input_codigo = QLineEdit()
         self.input_codigo.setObjectName("inputLecturaQR")
-        self.input_codigo.setPlaceholderText("Elige un servicio para escanear")
-        self.input_codigo.setEnabled(False)
-        self.input_codigo.returnPressed.connect(self.procesar_codigo)
+        self.input_codigo.setMaxLength(200)
+        self.input_codigo.returnPressed.connect(self.procesar_entrada)
+        self.input_codigo.textEdited.connect(self._texto_editado)
+        self.input_codigo.installEventFilter(self)
+        self._validador_documento = QRegularExpressionValidator(QRegularExpression(r"\d{0,15}"), self)
         fila_l.addWidget(self.input_codigo, 1)
-        self.btn_manual = QPushButton("Canje por documento  F2")
+        self.combo_motivo = QComboBox()
+        self.combo_motivo.setObjectName("comboMotivoManual")
+        self.combo_motivo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.combo_motivo.addItems(MOTIVOS_CANJE_MANUAL)
+        self.combo_motivo.setToolTip("Motivo del canje por documento")
+        self.combo_motivo.hide()
+        fila_l.addWidget(self.combo_motivo)
+        self.btn_manual = QPushButton("Documento  F2")
         self.btn_manual.setObjectName("btnAtajoManual")
+        self.btn_manual.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_manual.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_manual.setEnabled(False)
-        self.btn_manual.clicked.connect(self.abrir_canje_manual)
+        self.btn_manual.clicked.connect(self.alternar_modo_documento)
         fila_l.addWidget(self.btn_manual)
         raiz.addWidget(self.caja_lectura)
 
+        self.lbl_ayuda_lectura = etiqueta("", "ayudaLectura")
+        self.lbl_ayuda_lectura.hide()
+        raiz.addWidget(self.lbl_ayuda_lectura)
+
         cuerpo = QHBoxLayout()
         cuerpo.setSpacing(20)
-        izquierda = QVBoxLayout()
-        izquierda.setSpacing(12)
         self.tarjeta = TarjetaResultado()
-        izquierda.addWidget(self.tarjeta, 1)
-        acciones = QHBoxLayout()
-        self.btn_anular = BotonDestructivo("Anular (no corresponde)")
-        self.btn_anular.setVisible(False)
-        self.btn_anular.clicked.connect(self.anular_ultimo)
-        acciones.addWidget(self.btn_anular)
-        acciones.addStretch()
-        self.btn_reporte = BotonSecundario("Reporte de canjes")
-        self.btn_reporte.clicked.connect(self.abrir_reporte.emit)
-        acciones.addWidget(self.btn_reporte)
-        izquierda.addLayout(acciones)
-        cuerpo.addLayout(izquierda, 3)
+        self.tarjeta.btn_anular.clicked.connect(self.anular_ultimo)
+        self.btn_anular = self.tarjeta.btn_anular
+        cuerpo.addWidget(self.tarjeta, 3)
 
         derecha = QVBoxLayout()
         derecha.setSpacing(12)
@@ -298,16 +302,12 @@ class VentanillaView(QWidget):
         caja_p.setContentsMargins(18, 16, 18, 16)
         caja_p.setSpacing(8)
         caja_p.addWidget(etiqueta("Últimas lecturas", "tituloSeccion", False))
-        # Lista desplazable: guarda las últimas lecturas del turno para revisarlas
-        # con la rueda del mouse sin quitarle el foco al campo de lectura.
         self.scroll_lecturas = QScrollArea()
         self.scroll_lecturas.setObjectName("scrollLecturas")
         self.scroll_lecturas.setWidgetResizable(True)
         self.scroll_lecturas.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_lecturas.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll_lecturas.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
+        self.scroll_lecturas.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         contenedor = QWidget()
         contenedor.setObjectName("contenedorLecturas")
         envoltura = QVBoxLayout(contenedor)
@@ -325,176 +325,332 @@ class VentanillaView(QWidget):
         cuerpo.addLayout(derecha, 2)
         raiz.addLayout(cuerpo, 1)
 
+        self.lbl_atajos = etiqueta(
+            "F5 · F6 · F7  servicio      F2  documento      Enter  registrar      Esc  volver al escaneo",
+            "franjaAtajos",
+            False,
+        )
+        raiz.addWidget(self.lbl_atajos)
+
+        self.sugerencias = PanelSugerencias(self)
+
         self.timer_foco = QTimer(self)
         self.timer_foco.setInterval(500)
         self.timer_foco.timeout.connect(self.verificar_foco)
         self.timer_foco.start()
-        self._actualizar_metrica()
+        self._pintar_modo()
 
     def registrar_atajos(self):
         for tecla, accion in (
             (Qt.Key.Key_F5, lambda: self.seleccionar_servicio("Desayuno")),
             (Qt.Key.Key_F6, lambda: self.seleccionar_servicio("Almuerzo")),
             (Qt.Key.Key_F7, lambda: self.seleccionar_servicio("Refrigerio")),
-            (Qt.Key.Key_F2, self.abrir_canje_manual),
+            (Qt.Key.Key_F2, self.entrar_modo_documento),
         ):
             atajo = QShortcut(QKeySequence(tecla), self)
-            atajo.setContext(Qt.ShortcutContext.WindowShortcut)
+            atajo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             atajo.activated.connect(accion)
 
-    # --- servicio -----------------------------------------------------------
-    def seleccionar_servicio(self, servicio: str):
+    # --- teclas dentro del campo (flechas y Esc) -------------------------------------
+    def eventFilter(self, objeto, evento):
+        if objeto is self.input_codigo and evento.type() == QEvent.Type.KeyPress:
+            tecla = evento.key()
+            if tecla == Qt.Key.Key_Escape:
+                self.cancelar()
+                return True
+            if self.modo == "documento" and self._sugerencias and tecla in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                paso = 1 if tecla == Qt.Key.Key_Down else -1
+                self._indice = (self._indice + paso) % len(self._sugerencias)
+                self._navego = True
+                self._mostrar_sugerencias()
+                return True
+        return super().eventFilter(objeto, evento)
+
+    def resizeEvent(self, evento):
+        super().resizeEvent(evento)
+        self._ubicar_sugerencias()
+
+    def _ubicar_sugerencias(self):
+        geo = self.caja_lectura.geometry()
+        self.sugerencias.setFixedWidth(geo.width())
+        self.sugerencias.move(geo.left(), geo.bottom() + 4)
+
+    # --- servicio (UX-02 · UX-03) -----------------------------------------------------
+    def seleccionar_servicio(self, servicio: str, manual: bool = True):
         self.servicio_actual = servicio
-        self.lbl_aviso_servicio.setText(f"Servicio activo: {servicio.upper()}")
-        self.lbl_aviso_servicio.setProperty("activo", "true")
-        refrescar_estilo(self.lbl_aviso_servicio)
-        self.caja_lectura.setProperty("habilitado", "true")
-        refrescar_estilo(self.caja_lectura)
-        self.input_codigo.setEnabled(True)
-        self.input_codigo.setPlaceholderText("Escanea o digita el código FoodPass")
-        self.btn_manual.setEnabled(True)
-        self.input_codigo.setFocus()
-        self.btn_desayuno.setChecked(servicio == "Desayuno")
-        self.btn_almuerzo.setChecked(servicio == "Almuerzo")
-        self.btn_refrigerio.setChecked(servicio == "Refrigerio")
+        self.servicio_manual = manual
+        for s, btn in self.botones_servicio.items():
+            btn.setChecked(s == servicio)
+        self.lbl_origen_servicio.setText("Elegido por el operador" if manual else "Preseleccionado por la hora")
+        self.revisar_franja()
+        self._pintar_modo()
         self._actualizar_metrica()
+        self.input_codigo.setFocus()
+
+    def revisar_franja(self):
+        """Si el servicio fue elegido a mano y empieza otra franja, avisa; no cambia solo.
+        Si viene de la hora, sigue a la hora."""
+        ahora = self._reloj()
+        if not self.servicio_manual:
+            sugerido = servicio_por_hora(ahora)
+            if sugerido != self.servicio_actual:
+                self.seleccionar_servicio(sugerido, manual=False)
+                return
+            self.lbl_aviso_franja.hide()
+            return
+        franja = franja_activa(ahora)
+        if franja and franja != self.servicio_actual:
+            self.lbl_aviso_franja.setText(
+                f"Son las {ahora:%H:%M}: ¿cambiar a {franja}? Oprime {tecla_de(franja)}."
+            )
+            self.lbl_aviso_franja.show()
+        else:
+            self.lbl_aviso_franja.hide()
 
     def fijar_conteo_del_dia(self, por_servicio: dict):
-        """Lo llama la ventana principal con el resumen del día (desde la base)."""
         for s in self._contador:
-            self._contador[s] = int(por_servicio.get(s.lower(), self._contador[s]))
+            valor = por_servicio.get(s, por_servicio.get(s.lower()))
+            if valor is not None:
+                self._contador[s] = int(valor)
         self._actualizar_metrica()
 
     def _actualizar_metrica(self):
         if not self.servicio_actual:
-            self.metrica.lbl_etiqueta.setText("Canjes del servicio")
-            self.metrica.fijar("—", "Elige un servicio para ver su avance.", 0)
             return
         previstas = raciones_previstas()[self.servicio_actual.lower()]
         hechas = self._contador[self.servicio_actual]
-        self.metrica.lbl_etiqueta.setText(f"{self.servicio_actual} · canjes de hoy")
-        self.metrica.fijar(
-            hechas, f"de {previstas} previstas", hechas * 100 / max(previstas, 1)
+        self.metrica.lbl_etiqueta.setText(f"Canjes del servicio · {self.servicio_actual}")
+        self.metrica.fijar(hechas, f"de {previstas} previstas", hechas * 100 / max(previstas, 1))
+
+    def fijar_conexion(self, en_linea: bool):
+        self._en_linea = en_linea
+        self.canje_service.en_linea = en_linea
+        self._pintar_modo()
+
+    # --- modo del campo (UX-05) ----------------------------------------------------------
+    def entrar_modo_documento(self):
+        if self.modo != "documento":
+            self.modo = "documento"
+            self.input_codigo.clear()
+            self._limpiar_sugerencias()
+            self._pintar_modo()
+        self.input_codigo.setFocus()
+
+    def alternar_modo_documento(self):
+        if self.modo == "documento":
+            self.salir_modo_documento()
+        else:
+            self.entrar_modo_documento()
+
+    def salir_modo_documento(self):
+        self.modo = "codigo"
+        self.input_codigo.clear()
+        self._limpiar_sugerencias()
+        self.combo_motivo.setCurrentIndex(0)
+        self._pintar_modo()
+        self.input_codigo.setFocus()
+
+    def cancelar(self):
+        """Esc: cancela el documento o borra lo escrito."""
+        if self.modo == "documento":
+            self.salir_modo_documento()
+        else:
+            self.input_codigo.clear()
+        self.lbl_ayuda_lectura.hide()
+
+    def _pintar_modo(self):
+        documento = self.modo == "documento"
+        for w in (self.caja_lectura, self.lbl_modo):
+            w.setProperty("modo", self.modo)
+            refrescar_estilo(w)
+        self.lbl_modo.setText("Documento" if documento else "Código")
+        self.lbl_icono_lectura.setText("#" if documento else "⛶")
+        self.combo_motivo.setVisible(documento)
+        self.input_codigo.setValidator(self._validador_documento if documento else None)
+        self.input_codigo.setMaxLength(15 if documento else 200)
+        servicio = self.servicio_actual or ""
+        if documento:
+            texto = f"{servicio} · digita el documento (desde 4 números aparecen sugerencias)"
+            if not self._en_linea:
+                texto = f"{servicio} · sin conexión: digita el documento"
+        elif not self._en_linea:
+            texto = f"{servicio} · sin conexión: usa F2 con el documento"
+        else:
+            texto = f"{servicio} · escanea el código FoodPass"
+        self.input_codigo.setPlaceholderText(texto)
+
+    # --- sugerencias de F2 ---------------------------------------------------------------
+    def _texto_editado(self, texto):
+        self.lbl_ayuda_lectura.hide()
+        if self.modo != "documento":
+            return
+        self._indice = -1
+        self._navego = False
+        if len(texto.strip()) >= MIN_DIGITOS_BUSQUEDA:
+            self._busqueda_lista = False
+            self.timer_busqueda.start()
+        else:
+            self._limpiar_sugerencias()
+
+    def _buscar(self):
+        self._busqueda_n += 1
+        ejecutar_en_segundo_plano(
+            self._buscar_en_hilo,
+            self._busqueda_n,
+            self.input_codigo.text().strip(),
+            al_exito=self._sugerencias_listas,
         )
 
-    # --- canje --------------------------------------------------------------
-    def procesar_codigo(self):
-        if not self.servicio_actual or self._procesando:
+    def _buscar_en_hilo(self, numero, prefijo):
+        items, perdida = self.canje_service.buscar_documento(prefijo)
+        return numero, prefijo, items, perdida
+
+    def _sugerencias_listas(self, resultado):
+        numero, prefijo, items, perdida = resultado
+        if perdida:
+            self.conexion_perdida.emit()
+        if numero != self._busqueda_n or self.modo != "documento" or prefijo != self.input_codigo.text().strip():
+            return  # respuesta vieja
+        self._busqueda_lista = True
+        self._sugerencias = items
+        self._indice = 0 if items else -1
+        self._mostrar_sugerencias()
+        if self._enter_pendiente:
+            self._enter_pendiente = False
+            self.procesar_entrada()
+
+    def _mostrar_sugerencias(self):
+        n = len(self._sugerencias)
+        if n == 0:
+            ayuda = "Sin coincidencias en la lista de beneficiarios. Revisa el número · Esc cancela"
+        elif n == 1:
+            ayuda = "Una coincidencia: oprime Enter para registrar · Esc cancela"
+        else:
+            ayuda = "Varias coincidencias: sigue digitando o elige con ↑ ↓ y Enter · Esc cancela"
+        self._ubicar_sugerencias()
+        self.sugerencias.mostrar(self._sugerencias, self._indice, ayuda)
+
+    def _limpiar_sugerencias(self):
+        self.timer_busqueda.stop()
+        self._busqueda_n += 1
+        self._busqueda_lista = True
+        self._enter_pendiente = False
+        self._sugerencias = []
+        self._indice = -1
+        self._navego = False
+        self.sugerencias.hide()
+
+    # --- canje -------------------------------------------------------------------------------
+    def procesar_entrada(self):
+        if self._procesando or not self.servicio_actual:
             return
+        if self.modo == "documento":
+            self._procesar_documento()
+        else:
+            self._procesar_codigo()
+
+    def _procesar_codigo(self):
         texto = self.input_codigo.text().strip()
         self.input_codigo.clear()
+        self.lbl_ayuda_lectura.hide()
         if not texto:
             return
-        self._entrada_actual = texto
-        self.timer_limpieza.stop()
-        if not self.canje_service.es_codigo_valido(texto):
-            self.tarjeta.mostrar_resultado(
-                "no_reconocido", {"mensaje": "No es un código de FoodPass."}
-            )
-            self._agregar_lectura(
-                "Código no reconocido", "error", "No válido", self._entrada_actual
-            )
-            self.timer_limpieza.start(4000)
+        ahora = time.monotonic()
+        anterior, cuando = self._ultima_lectura
+        self._ultima_lectura = (texto, ahora)
+        if texto == anterior and ahora - cuando < SEGUNDOS_DOBLE_LECTURA:
+            self._mostrar(ResultadoCanje("repetido"), registrar_lectura=False)
             return
+        self._entrada_actual = texto if len(texto) <= 24 else texto[:12] + "…" + texto[-6:]
+        self._lanzar(self.canje_service.registrar_codigo, self.servicio_actual, texto)
+
+    def _procesar_documento(self):
+        texto = self.input_codigo.text().strip()
+        if not texto:
+            return
+        if len(texto) >= MIN_DIGITOS_BUSQUEDA and not self._busqueda_lista:
+            self._enter_pendiente = True  # se registra cuando lleguen las sugerencias
+            if not self.timer_busqueda.isActive():
+                self.timer_busqueda.start()
+            return
+        documento = None
+        n = len(self._sugerencias)
+        exacta = next((b for b in self._sugerencias if b.get("documento") == texto), None)
+        if n == 1:
+            documento = self._sugerencias[0]["documento"]
+        elif n > 1 and self._navego and 0 <= self._indice < n:
+            documento = self._sugerencias[self._indice]["documento"]
+        elif n > 1 and exacta:
+            documento = exacta["documento"]
+        elif n == 0 and documento_valido(texto):
+            documento = texto  # la API responde «no está en la base»
+        if documento is None:
+            QApplication.beep()
+            if n > 1:
+                self._mostrar_sugerencias()
+            else:
+                self.lbl_ayuda_lectura.setText("Escribe al menos 5 números del documento.")
+                self.lbl_ayuda_lectura.show()
+            return
+        motivo = self.combo_motivo.currentText() or MOTIVO_POR_DEFECTO
+        self._entrada_actual = f"Documento {documento} · F2"
+        self.salir_modo_documento()
+        self._lanzar(self.canje_service.registrar_documento, self.servicio_actual, documento, motivo)
+
+    def _lanzar(self, funcion, *args):
         self._procesando = True
-        ejecutar_en_segundo_plano(
-            self.canje_service.registrar_canje_qr,
-            self.servicio_actual,
-            texto,
-            al_exito=self._al_completar_canje,
-            al_error=self._al_fallar_canje,
-        )
-
-    def _pedir_servicio(self):
-        """F2 o una lectura sin servicio elegido: se avisa en lugar de no hacer nada."""
-        QApplication.beep()
-        self.lbl_aviso_servicio.setText(
-            "Primero elige el servicio: F5 desayuno · F6 almuerzo · F7 refrigerio "
-            "(o haz clic en uno). Si tu teclado es de portátil, usa Fn + la tecla."
-        )
-
-    def abrir_canje_manual(self):
-        if not self.servicio_actual:
-            self._pedir_servicio()
-            return
-        if self._procesando or self._dialogo_abierto:
-            return
-        self._dialogo_abierto = True
-        dialogo = DialogoCanjeManual(self.servicio_actual, self)
-        aceptado = dialogo.exec()
-        self._dialogo_abierto = False
-        self.input_codigo.setFocus()
-        if aceptado == QDialog.DialogCode.Accepted:
-            documento, motivo = dialogo.obtener_datos()
-            self._entrada_actual = f"Documento {documento} · F2"
-            self.timer_limpieza.stop()
-            self._procesando = True
-            ejecutar_en_segundo_plano(
-                self.canje_service.registrar_canje_manual,
-                self.servicio_actual,
-                documento,
-                motivo,
-                al_exito=self._al_completar_canje,
-                al_error=self._al_fallar_canje,
-            )
+        ejecutar_en_segundo_plano(funcion, *args, al_exito=self._al_completar_canje, al_error=self._al_fallar_canje)
 
     def _al_completar_canje(self, resultado: ResultadoCanje):
         self._procesando = False
-        datos = resultado.datos or {}
-        self.tarjeta.mostrar_resultado(resultado.tipo, datos)
-        nombre = datos.get("nombre") or "—"
-        if resultado.tipo == "entregado":
-            self._contador[self.servicio_actual] = (
-                self._contador.get(self.servicio_actual, 0) + 1
-            )
+        if resultado.conexion_perdida:
+            self.conexion_perdida.emit()
+        self._mostrar(resultado)
+        if resultado.tipo in ("entregado", "entregado_diferido"):
+            servicio = resultado.datos.get("servicio") or self.servicio_actual
+            if servicio in self._contador:
+                self._contador[servicio] += 1
             self._actualizar_metrica()
-            self._agregar_lectura(
-                nombre,
-                "canjeado",
-                datos.get("servicio", "Canjeado"),
-                self._entrada_actual,
-            )
-            if datos.get("canje_id"):
-                self._ultimo_canje = {
-                    "canje_id": datos["canje_id"],
-                    "registrado_en": datos.get("registrado_en") or datetime.now(),
-                    "nombre": nombre,
-                    "servicio": self.servicio_actual,
-                }
-                self.timer_anular.start(SEGUNDOS_ANULACION * 1000)
-                self.timer_cuenta_anular.start()
-                self._pintar_boton_anular()
-                self.btn_anular.setVisible(True)
+            self._habilitar_anulacion(resultado.datos)
             self.canje_registrado.emit()
-        elif resultado.tipo == "ya_recibio":
-            self._agregar_lectura(
-                nombre, "ya_recibio", "Ya recibió", self._entrada_actual
-            )
-        elif resultado.tipo == "error_conexion":
-            self._agregar_lectura("Sin conexión", "error", "Sin conexión")
-        else:
-            self._agregar_lectura(
-                nombre if nombre != "—" else _motivo_corto(resultado.tipo, datos),
-                "error",
-                "Rechazado",
-                self._entrada_actual,
-            )
-        self.timer_limpieza.start(4000)
-        self.input_codigo.setFocus()
 
     def _al_fallar_canje(self, excepcion: Exception):
         self._procesando = False
-        self._agregar_lectura("No se registró", "error", "Error", self._entrada_actual)
-        self.tarjeta.mostrar_resultado(
-            "error_conexion",
-            {
-                "mensaje": "No se pudo registrar el canje. Inténtalo de nuevo o avisa a soporte técnico."
-            },
-        )
-        self.timer_limpieza.start(4000)
+        mensaje = str(excepcion) if isinstance(excepcion, ValueError) else None
+        self._mostrar(ResultadoCanje("error", {"mensaje": mensaje} if mensaje else {}))
+
+    def _mostrar(self, resultado: ResultadoCanje, registrar_lectura=True):
+        datos = resultado.datos or {}
+        self._vencer_anulacion()
+        self.tarjeta.mostrar_resultado(resultado.tipo, datos)
+        tono = tono_de(self.tarjeta.estado)
+        sonidos.reproducir_tono(tono)
+        if registrar_lectura or resultado.tipo == "repetido":
+            tipo_badge, texto_badge = BADGE_POR_TONO.get(tono, ("error", "Revisar"))
+            if resultado.tipo == "ya_recibio":
+                texto_badge = "Ya recibió"
+            elif resultado.tipo == "repetido":
+                tipo_badge, texto_badge = "neutro", "Repetida"
+            elif resultado.tipo == "entregado_diferido":
+                texto_badge = "Diferido"
+            nombre = datos.get("nombre") or MOTIVO_CORTO.get(resultado.tipo, "—")
+            self._agregar_lectura(nombre, tipo_badge, texto_badge, self._entrada_actual if registrar_lectura else "")
         self.input_codigo.setFocus()
 
-    # --- anulación (RF-ES34) --------------------------------------------------
+    # --- anulación (UX-07) ------------------------------------------------------------------
+    def _habilitar_anulacion(self, datos):
+        self._ultimo_canje = {
+            "canje_id": datos.get("canje_id"),
+            "id_local": datos.get("id_local"),
+            "documento": datos.get("documento"),
+            "nombre": datos.get("nombre") or "—",
+            "servicio": datos.get("servicio") or self.servicio_actual,
+        }
+        self.timer_anular.start(SEGUNDOS_ANULACION * 1000)
+        self.timer_cuenta_anular.start()
+        self._pintar_boton_anular()
+        self.btn_anular.setVisible(True)
+
     def anular_ultimo(self):
         canje = self._ultimo_canje
         if not canje:
@@ -504,62 +660,46 @@ class VentanillaView(QWidget):
         aceptado = dialogo.exec() == QDialog.DialogCode.Accepted
         self._dialogo_abierto = False
         self.input_codigo.setFocus()
-        if not aceptado:
+        if not aceptado or self._ultimo_canje is not canje:
             return
         ejecutar_en_segundo_plano(
             self.canje_service.anular,
-            canje["canje_id"],
-            canje["registrado_en"],
+            canje,
             dialogo.combo.currentText(),
             al_exito=self._anulacion_terminada,
             al_error=self._anulacion_fallida,
         )
 
     def _anulacion_fallida(self, _excepcion):
-        self.tarjeta.mostrar_resultado(
-            "error_conexion",
-            {
-                "accion": "No se anuló",
-                "mensaje": "No se pudo anular. Inténtalo de nuevo o avisa a soporte técnico.",
-            },
-        )
-        self.timer_limpieza.start(4000)
-        self.input_codigo.setFocus()
+        self.lbl_ayuda_lectura.setText("No se pudo anular. Inténtalo de nuevo o avisa a soporte técnico.")
+        self.lbl_ayuda_lectura.show()
 
     def _anulacion_terminada(self, resultado):
         ok, mensaje = resultado
         canje = self._ultimo_canje or {}
         if ok:
             servicio = canje.get("servicio")
-            if servicio:
+            if servicio in self._contador:
                 self._contador[servicio] = max(0, self._contador[servicio] - 1)
                 self._actualizar_metrica()
-            self.tarjeta.mostrar_resultado(
-                "anulado", {"nombre": canje.get("nombre"), "mensaje": mensaje}
-            )
+            self.tarjeta.mostrar_resultado("anulado", {"nombre": canje.get("nombre"), "documento": canje.get("documento"), "mensaje": mensaje})
             self._agregar_lectura(canje.get("nombre", "—"), "neutro", "Anulado")
+            self._vencer_anulacion()
             self.canje_registrado.emit()
         else:
-            self.tarjeta.mostrar_resultado("no_reconocido", {"mensaje": mensaje})
-        self._vencer_anulacion()
-        self.timer_limpieza.start(4000)
+            self.lbl_ayuda_lectura.setText(mensaje)
+            self.lbl_ayuda_lectura.show()
+            if "2 minutos" in mensaje:
+                self._vencer_anulacion()
+        self.input_codigo.setFocus()
 
     def _pintar_boton_anular(self):
-        """El botón dice a quién anula y cuánto tiempo queda: si después hubo
-        otra lectura (por ejemplo, un rechazo), no se confunde con esa."""
         canje = self._ultimo_canje
         if not canje:
             return
-        restante = max(0, self.timer_anular.remainingTime() // 1000)
-        nombre = (canje.get("nombre") or "").split()
-        quien = f" de {nombre[0]}" if nombre and nombre[0] != "—" else ""
-        self.btn_anular.setText(
-            f"Anular canje{quien}  {restante // 60}:{restante % 60:02d}"
-        )
-        self.btn_anular.setToolTip(
-            f"Anula el canje de {canje.get('nombre', '')}. "
-            "Solo se puede durante los 2 minutos siguientes."
-        )
+        restante = min(SEGUNDOS_ANULACION, max(0, (self.timer_anular.remainingTime() + 999) // 1000))
+        self.btn_anular.setText(f"Anular (no corresponde)  {restante // 60}:{restante % 60:02d}")
+        self.btn_anular.setToolTip(f"Anula el canje de {canje.get('nombre', '')}. Solo durante 2 minutos.")
 
     def _vencer_anulacion(self):
         self._ultimo_canje = None
@@ -567,7 +707,17 @@ class VentanillaView(QWidget):
         self.timer_anular.stop()
         self.timer_cuenta_anular.stop()
 
-    # --- últimas lecturas -----------------------------------------------------
+    # --- lector desde otra pantalla (UX-09) -----------------------------------------------
+    def recibir_codigo_externo(self, texto):
+        """Deja el código en el campo sin canjearlo: el operador confirma con Enter."""
+        if self.modo == "documento":
+            self.salir_modo_documento()
+        self.input_codigo.setText(texto.strip())
+        self.input_codigo.setFocus()
+        self.lbl_ayuda_lectura.setText("Código leído en otra pantalla: revisa y oprime Enter para registrarlo.")
+        self.lbl_ayuda_lectura.show()
+
+    # --- últimas lecturas ----------------------------------------------------------------
     def _agregar_lectura(self, nombre, tipo, texto_badge, detalle=""):
         hora = datetime.now().strftime(_ESCALA_HORA)
         self._lecturas.insert(0, (hora, nombre, tipo, texto_badge, detalle))
@@ -576,7 +726,7 @@ class VentanillaView(QWidget):
             item = self.caja_lecturas.takeAt(0)
             viejo = item.widget()
             if viejo:
-                viejo.hide()  # que no quede pintado mientras se elimina
+                viejo.hide()
                 viejo.setParent(None)
                 viejo.deleteLater()
         for hora, nombre, tipo, badge, detalle in self._lecturas:
@@ -589,19 +739,14 @@ class VentanillaView(QWidget):
             textos.setSpacing(0)
             lbl = QLabel(f"{hora}  ·  {nombre}")
             lbl.setObjectName("filaLectura")
-            # Ancho ignorado: un nombre largo no empuja el badge fuera del panel.
             lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lbl.setToolTip(nombre)
             textos.addWidget(lbl)
             if detalle:
                 sub = QLabel(detalle)
                 sub.setObjectName("detalleLectura")
-                sub.setTextInteractionFlags(
-                    Qt.TextInteractionFlag.TextSelectableByMouse
-                )
-                sub.setSizePolicy(
-                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-                )
+                sub.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 textos.addWidget(sub)
             fila.addLayout(textos, 1)
             insignia = Badge(badge, tipo)
@@ -611,14 +756,10 @@ class VentanillaView(QWidget):
         self.lbl_sin_lecturas.setVisible(not self._lecturas)
         self.scroll_lecturas.verticalScrollBar().setValue(0)
 
-    # --- foco ---------------------------------------------------------------------
-    def limpiar_tarjeta_auto(self):
-        self.tarjeta.limpiar()
-
+    # --- foco ------------------------------------------------------------------------------------
     def verificar_foco(self):
         if (
             self.isVisible()
-            and self.servicio_actual
             and not self._dialogo_abierto
             and not self.input_codigo.hasFocus()
             and self.window().isActiveWindow()

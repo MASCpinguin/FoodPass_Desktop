@@ -10,6 +10,22 @@
       "value": "http://localhost:3000/api"
     },
     {
+      "key": "email_operador",
+      "value": ""
+    },
+    {
+      "key": "password_operador",
+      "value": ""
+    },
+    {
+      "key": "email_beneficiario",
+      "value": ""
+    },
+    {
+      "key": "password_beneficiario",
+      "value": ""
+    },
+    {
       "key": "token_operador",
       "value": ""
     },
@@ -56,7 +72,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"operador.cafeteria@foodpass.com\",\n  \"password\": \"FoodPass2026!\"\n}"
+              "raw": "{\n  \"email\": \"{{email_operador}}\",\n  \"password\": \"{{password_operador}}\"\n}"
             }
           },
           "event": [
@@ -97,7 +113,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"beneficiario.felipe.rios1@sena.edu.co\",\n  \"password\": \"FoodPass2026!\"\n}"
+              "raw": "{\n  \"email\": \"{{email_beneficiario}}\",\n  \"password\": \"{{password_beneficiario}}\"\n}"
             }
           },
           "event": [

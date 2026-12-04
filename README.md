@@ -1,44 +1,46 @@
 # FoodPass Desktop
 
-Aplicación de escritorio de FoodPass para la ventanilla de la cafetería del SENA (CEAI): canje del apoyo de alimentación con el código FoodPass (QR o código corto), canje por documento con F2, anulación en 2 minutos, consulta de beneficiarios, resumen del día y reporte de canjes en Excel.
+Aplicación de escritorio de **FoodPass** para la ventanilla de la cafetería. Permite al operador canjear el apoyo de alimentación de los aprendices beneficiarios con el código FoodPass (QR o código corto) o por número de documento, y consultar la lista de beneficiarios, el resumen del día y el reporte de canjes.
 
-**Arquitectura API-first (v3.0):** el escritorio no se conecta a la base de datos. Todo pasa por la API FoodPass (Node.js), módulo `/api/escritorio` (contrato de integración v3.0). Si la API no responde, la app sigue en **modo diferido**: canje por documento contra una lista local y envío automático al volver la conexión.
+Forma parte del ecosistema FoodPass junto con la app web, la app móvil y la API central.
+
+## Funcionalidades
+
+- **Canje por código:** lectura del QR con lector USB 2D o digitación del código corto.
+- **Canje por documento (F2):** búsqueda mientras se digita, con sugerencias.
+- **Un servicio al día por aprendiz:** desayuno, almuerzo o refrigerio, preseleccionado según la hora.
+- **Respuesta visual y sonora:** tarjeta de color con el resultado de cada canje.
+- **Anulación** de un canje dentro de los 2 minutos siguientes.
+- **Modo diferido:** si la API no responde, se sigue canjeando por documento contra una lista local y los canjes se envían solos al volver la conexión.
+- **Beneficiarios:** consulta de la lista con filtros.
+- **Resumen del día y reporte de canjes** exportable a Excel.
+
+## Arquitectura
+
+El escritorio sigue una arquitectura **API-first**: no se conecta a la base de datos. Todas las operaciones pasan por la [API FoodPass](https://github.com/valencia4414/FoodPass_API) (Node.js), módulo `/api/escritorio`.
+
+```text
+FoodPass Desktop (PySide6) ──HTTP/JSON──► API FoodPass (Node.js) ──► MySQL
+```
+
+## Tecnologías
+
+- Python 3.14 (compatible desde 3.12)
+- PySide6 (Qt for Python)
+- requests, python-dotenv, openpyxl y keyring
+- pytest y ruff
+- PyInstaller para el ejecutable
 
 ## Requisitos
-- Windows 10/11
-- Python 3.14 (sirve desde 3.12)
-- Git
-- XAMPP (MySQL y phpMyAdmin) para la base del proyecto
-- Node.js LTS para la API FoodPass ([valencia4414/FoodPass_API](https://github.com/valencia4414/FoodPass_API)), con el módulo `/api/escritorio`
 
-## Puesta en marcha (unos 10 minutos)
+- Windows 10 u 11
+- Python 3.14 y Git
+- La API FoodPass en ejecución, con su base de datos configurada (ver el README de la API)
 
-### 1. Base de datos
-1. En XAMPP, enciende **MySQL** y abre `http://localhost/phpmyadmin`.
-2. Importa la base del proyecto (**foodpass_db2.3**) si aún no existe.
-3. Con la base seleccionada, pestaña **SQL** → pega y ejecuta `sql/datos_iniciales_escritorio.sql`.
-   > Solo inserta datos (no cambia el esquema): la cuenta del operador con rol admin y la lista de beneficiarios del entorno simulado.
+## Instalación
 
-### 2. API FoodPass
-En la carpeta de la API crea un `.env`:
-```
-PORT=3000
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=
-DB_NAME=foodpass_db2.0
-JWT_SECRET=una-frase-larga
-JWT_EXPIRES_IN=7d
-```
-`DB_NAME` es el nombre con que quedó la base en phpMyAdmin. Enciéndela (deja la terminal abierta):
-```bat
-npm install
-npm start
-```
+Clona el repositorio fuera de OneDrive, por ejemplo en `C:\dev`:
 
-### 3. Escritorio
-Clona fuera de OneDrive, por ejemplo en `C:\dev`:
 ```bat
 git clone https://github.com/MASCpinguin/FoodPass_Desktop.git
 cd FoodPass_Desktop
@@ -48,60 +50,80 @@ pip install -r requirements-dev.txt
 copy .env.example .env
 python -m foodpass_desktop
 ```
-El `.env` del escritorio solo lleva `API_URL` y parámetros (raciones previstas, bloqueo, sonidos). **No lleva datos de la base.** Si la API está en otro equipo: `API_URL=http://192.168.1.10:3000/api`.
 
-**Sin usar la terminal:** doble clic en `CREAR_EXE.bat` (instala todo y genera el ejecutable) y luego `ABRIR_SIN_EXE.bat` para abrir la app.
+**Sin terminal:** doble clic en `CREAR_EXE.bat` para instalar todo y generar el ejecutable, y luego en `ABRIR_SIN_EXE.bat` para abrir la app.
 
-### Cuentas y datos de prueba
-| Para qué | Dato | Contraseña |
+## Configuración
+
+El archivo `.env` no se sube al repositorio. Se crea a partir de `.env.example`:
+
+| Variable | Descripción | Valor por defecto |
 |---|---|---|
-| Entrar al escritorio | operador.cafeteria@foodpass.com | FoodPass2026! (temporal) |
-| Generar códigos en la app móvil | beneficiario.felipe.rios1@sena.edu.co y los demás de la base | FoodPass2026! |
-| «Es beneficiario pero no tiene cuenta» | F2 + documento `1040009999` | — |
-| «Beneficiario inactivo» | F2 + documento `1040002900` | — |
+| `API_URL` | Dirección de la API FoodPass | `http://localhost:3000/api` |
+| `BLOQUEO_MINUTOS` | Minutos de inactividad antes de pedir el PIN | `5` |
+| `RACIONES_DESAYUNO`, `RACIONES_ALMUERZO`, `RACIONES_REFRIGERIO` | Raciones previstas por servicio (solo generan avisos, nunca limitan el canje) | `100`, `125`, `100` |
+| `ALERTA_PORCENTAJE` | Porcentaje de raciones a partir del cual se avisa | `80` |
+| `SONIDOS` | Sonido según el resultado del canje (`si` / `no`) | `si` |
 
-En la Ventanilla el servicio viene elegido por la hora; F5 / F6 / F7 lo cambian. Se escanea el QR (o se digita el código `FP-XXXXXX`) y Enter. Sin código: F2, documento y Enter.
+El escritorio no guarda datos de conexión a la base de datos.
+
+## Uso
+
+Inicia sesión con una cuenta de operador de la cafetería. En la Ventanilla:
+
+| Tecla | Acción |
+|---|---|
+| Lector / Enter | Canjear el código leído o digitado |
+| F2 | Canje por número de documento |
+| F5 / F6 / F7 | Cambiar el servicio: desayuno, almuerzo o refrigerio |
+
+Las cuentas de prueba del entorno simulado se entregan al equipo por un canal interno; no se publican en el repositorio.
 
 ## Ejecutable (.exe)
+
 ```bat
 pip install pyinstaller
 pyinstaller FoodPass.spec --noconfirm
 ```
-Queda en `dist\FoodPass\FoodPass.exe`. Copia tu `.env` junto al `.exe`; nunca va dentro del ejecutable. Para repartirlo se copia la carpeta `dist\FoodPass` completa.
+
+El ejecutable queda en `dist\FoodPass\FoodPass.exe`. Para distribuirlo se copia la carpeta `dist\FoodPass` completa con su `.env` al lado; el `.env` nunca va dentro del ejecutable.
 
 ## Pruebas
+
 ```bat
 ruff check .
 pytest
 ```
-El CI de GitHub corre ambos en cada Pull Request hacia `develop`.
 
-## Flujo de trabajo
-1. Actualiza develop: `git switch develop` y `git pull`
-2. Crea tu rama con el ID de la tarea: `git switch -c feature/T09-ventanilla`
-3. Commits en español con el ID: `T09: selector de servicio con F5, F6 y F7`
-4. Sube tu rama: `git push -u origin feature/T09-ventanilla`
-5. Abre un Pull Request hacia `develop` y pide revisión
-6. Nunca hagas push directo a `main` ni a `develop`
+Las pruebas usan una API falsa en memoria, así que no necesitan la API ni la base de datos. El CI de GitHub las corre en cada pull request hacia `develop`.
 
 ## Estructura
+
 ```text
 foodpass_desktop/
-├── api/          Cliente HTTP (cliente.py), endpoints de /api/escritorio (escritorio.py),
-│                 catálogo de códigos (errores.py) y tareas en segundo plano
-├── core/         Configuración (.env), sesión, inactividad y sonidos
-├── services/     Canje, modo diferido, beneficiarios, resumen, reporte y lector
-├── storage/      Token (keyring) y archivos locales del modo diferido (local_json.py)
+├── api/          Cliente HTTP y endpoints de /api/escritorio
+├── core/         Configuración, sesión, inactividad y sonidos
+├── services/     Canje, modo diferido, beneficiarios, resumen, reporte, lector y servicio por hora
+├── storage/      Token (keyring) y archivos locales del modo diferido
 ├── ui/           Ventanas, pantallas y componentes (PySide6)
-├── utils/        Servicio por hora, seguridad de Excel y control del reloj
-└── resources/    Tema (tema.qss), fuentes Poppins, logos e iconos
-sql/              datos_iniciales_escritorio.sql (solo datos, para la base del proyecto)
-tests/            Pruebas pytest (sin API ni base: usan una API falsa en memoria)
-tools/mock_api/   Servidor simulado de la API (primeras versiones)
+├── utils/        Seguridad de Excel y control del reloj
+└── resources/    Tema, fuentes, logos, iconos y sonidos
+postman/          Colección para probar el módulo /api/escritorio
+sql/              Datos iniciales del entorno simulado
+tests/            Pruebas con pytest
+tools/mock_api/   Servidor simulado de la API para desarrollo
 ```
-Más detalle en el **Manual técnico** (documento 09).
+
+## Cómo contribuir
+
+1. Actualiza `develop`: `git switch develop` y `git pull`.
+2. Crea una rama con el ID de la tarea: `git switch -c feature/T09-ventanilla`.
+3. Escribe los commits en español con el ID: `T09: selector de servicio con F5, F6 y F7`.
+4. Sube la rama y abre un pull request hacia `develop`.
+5. No hagas push directo a `main` ni a `develop`.
 
 ## Equipo
+
 Miguel Ángel Sevillano (Product Owner) · Edwin David Estupiñán (líder técnico) · Marco Antonio Angulo (Scrum Master) · Juan Manuel · Sebastián Reyes Gómez · Juan José Martínez
 
-SENA · CEAI · ADSO 31 · Ficha 3173467
+Proyecto formativo · SENA · Centro de Electricidad y Automatización Industrial (CEAI) · ADSO · Ficha 3173467

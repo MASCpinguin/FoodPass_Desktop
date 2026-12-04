@@ -164,11 +164,11 @@ ROL_ESCRITORIO = "admin"  # D-32: el operador entra con una cuenta de rol admin
 def rol_permitido(usuario):
     """RN16 con la respuesta de EP-01: solo continúa si user.role = admin.
 
-    La API además exige el rol en cada endpoint de /api/escritorio (403
-    SIN_PERMISO), así que esta revisión es para avisar de una vez en el login.
+    H-09: si la API no envía el rol, no se permite el acceso. La API además
+    exige el rol en cada endpoint de /api/escritorio (403 SIN_PERMISO).
     """
     rol = (usuario or {}).get("role")
-    return rol is None or str(rol).lower() == ROL_ESCRITORIO
+    return str(rol or "").strip().lower() == ROL_ESCRITORIO
 
 
 def _hash_pin(pin, sal):

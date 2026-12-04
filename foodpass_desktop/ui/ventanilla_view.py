@@ -65,6 +65,7 @@ MAX_LECTURAS = 100
 MIN_DIGITOS_BUSQUEDA = 4
 ESPERA_BUSQUEDA_MS = 150
 _ESCALA_HORA = "%I:%M %p"
+MENSAJE_LECTURA_EN_CURSO = "Espera: se está registrando la lectura anterior. Vuelve a escanear."
 
 BADGE_POR_TONO = {
     "verde": ("canjeado", "Canjeado"),
@@ -542,12 +543,27 @@ class VentanillaView(QWidget):
 
     # --- canje -------------------------------------------------------------------------------
     def procesar_entrada(self):
-        if self._procesando or not self.servicio_actual:
+        if self._procesando:
+            self._rechazar_lectura_en_curso()
+            return
+        if not self.servicio_actual:
             return
         if self.modo == "documento":
             self._procesar_documento()
         else:
             self._procesar_codigo()
+
+    def _rechazar_lectura_en_curso(self):
+        """H-04: llegó otra lectura mientras se registra la anterior.
+
+        No se encola a propósito: el operador debe ver en la tarjeta el nombre y
+        el documento de cada aprendiz (control contra capturas del QR). Se borra
+        el campo para que no se pegue a la siguiente lectura y se avisa.
+        """
+        self.input_codigo.clear()
+        sonidos.reproducir("doble")
+        self.lbl_ayuda_lectura.setText(MENSAJE_LECTURA_EN_CURSO)
+        self.lbl_ayuda_lectura.show()
 
     def _procesar_codigo(self):
         texto = self.input_codigo.text().strip()

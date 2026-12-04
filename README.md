@@ -55,10 +55,12 @@ El `.env` del escritorio solo lleva `API_URL` y parámetros (raciones previstas,
 ### Cuentas y datos de prueba
 | Para qué | Dato | Contraseña |
 |---|---|---|
-| Entrar al escritorio | operador.cafeteria@foodpass.com | FoodPass2026! (temporal) |
-| Generar códigos en la app móvil | beneficiario.felipe.rios1@sena.edu.co y los demás de la base | FoodPass2026! |
+| Entrar al escritorio | operador.cafeteria@foodpass.com | La entrega el soporte técnico por un medio privado |
+| Generar códigos en la app móvil | beneficiario.felipe.rios1@sena.edu.co y los demás de la base | La del seeder de prueba de la API (pídela al equipo) |
 | «Es beneficiario pero no tiene cuenta» | F2 + documento `1040009999` | — |
 | «Beneficiario inactivo» | F2 + documento `1040002900` | — |
+
+Las contraseñas no se publican en este repositorio (contrato v3.0, sección 9). Después de cargar `sql/datos_iniciales_escritorio.sql`, cambia la contraseña de la cuenta del operador como indica el propio script.
 
 En la Ventanilla el servicio viene elegido por la hora; F5 / F6 / F7 lo cambian. Se escanea el QR (o se digita el código `FP-XXXXXX`) y Enter. Sin código: F2, documento y Enter.
 

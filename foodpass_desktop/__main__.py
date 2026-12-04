@@ -1,3 +1,4 @@
 from foodpass_desktop.main import main
+import sys
 
-main()
+sys.exit(main())

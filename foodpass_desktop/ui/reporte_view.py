@@ -36,6 +36,10 @@ from foodpass_desktop.ui.widgets import (
     etiqueta,
 )
 
+MENSAJE_ARCHIVO_OCUPADO = (
+    "No se pudo guardar: cierra el archivo en Excel o elige otra ubicación."
+)
+MENSAJE_NO_SE_GUARDO = "No se pudo guardar el reporte. Elige otra ubicación."
 
 DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 MESES = (
@@ -405,5 +409,12 @@ class DialogoReporteEntregas(QDialog):
         )
         if not ruta:
             return
-        reportes_service.exportar_entregas(self._reporte, ruta)
+        try:
+            reportes_service.exportar_entregas(self._reporte, ruta)
+        except PermissionError:  # H-07: archivo abierto en Excel o sin permiso
+            self.aviso.fijar(MENSAJE_ARCHIVO_OCUPADO, "error")
+            return
+        except OSError:
+            self.aviso.fijar(MENSAJE_NO_SE_GUARDO, "error")
+            return
         self.aviso.fijar(f"Reporte guardado en {ruta}", "info")
